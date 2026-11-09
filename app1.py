@@ -45,19 +45,43 @@ from reportlab.lib import colors
 # =====================================================================
 # FEATURE NAME MAPPING DICTIONARY
 # =====================================================================
-FEATURE_DISPLAY_NAMES = {
-    'age': 'Age (Years)',
-    'numrelapse2': 'Relapses (2-Year History)',
-    'walkdur_all_sum_w': 'Total Walking Duration (s)',
-    'wbsteps_all_sum_w': 'Total Walking Steps Count',
-    'ws_30_avg_w': 'Average Walking Speed (m/s)',
-    'ws_30_p90_w': 'Peak Gait Speed (90th percentile, m/s)',
-    'cadence_all_avg_w': 'Average Cadence (steps/min)',
-    'strlen_30_avg_w': 'Average Stride Length (cm)',
-    'cadence_all_var_w': 'Cadence Variability'
-}
+DMO_FEATURES = ['walkdur_all_sum_w', 'wbsteps_all_sum_w', 'wb_all_sum_w', 'wb_10_sum_w', 'wb_30_sum_w', 'wb_60_sum_w', 'wbdur_all_p90_w', 'wbdur_all_var_w', 'ws_1030_avg_w', 'ws_30_avg_w', 'ws_10_p90_w', 'ws_30_p90_w', 'strlen_1030_avg_w', 'strlen_30_avg_w', 'cadence_all_avg_w', 'cadence_30_avg_w', 'cadence_30_p90_w', 'strdur_30_avg_w', 'ws_30_var_w']
+FEATURE_DISPLAY_NAMES = {'walkdur_all_sum_w': 'Walking duration', 'wbsteps_all_sum_w': 'Walking bout step count', 'wb_all_sum_w': 'Number of walking bouts', 'wb_10_sum_w': 'Number of walking bouts >10 seconds', 'wb_30_sum_w': 'Number of walking bouts >30 seconds', 'wb_60_sum_w': 'Number of walking bouts >60 seconds', 'wbdur_all_p90_w': 'P90 walking bout duration', 'wbdur_all_var_w': 'Walking bout duration variability', 'ws_1030_avg_w': 'Walking speed in shorter bouts (10–30 seconds)', 'ws_30_avg_w': 'Walking speed in longer bouts (>30 seconds)', 'ws_10_p90_w': 'P90 walking speed in bouts >10 seconds', 'ws_30_p90_w': 'P90 walking speed in longer bouts (>30 seconds)', 'strlen_1030_avg_w': 'Stride length in shorter bouts (10–30 seconds)', 'strlen_30_avg_w': 'Stride length in longer bouts (>30 seconds)', 'cadence_all_avg_w': 'Cadence in all walking bouts', 'cadence_30_avg_w': 'Cadence in longer bouts (>30 seconds)', 'cadence_30_p90_w': 'P90 cadence in longer bouts (>30 seconds)', 'strdur_30_avg_w': 'Stride duration in longer bouts (>30 seconds)', 'ws_30_var_w': 'Walking speed variability in longer bouts (>30 seconds)'}
+FEATURE_DISPLAY_NAMES.update({"age":"Age (Years)", "numrelapse2":"Relapses (2-Year History)", "cadence_all_var_w":"Cadence Variability"})
 
 DISPLAY_TO_RAW_FEATURE = {v: k for k, v in FEATURE_DISPLAY_NAMES.items()}
+
+# Clinically interpretable DMO domains for grouped what-if interrogation.
+# The XGBoost model still receives all 19 individual DMOs; domain selection
+# only organises which measurement controls are visible.
+DMO_DOMAINS = {
+    "Amount": ["walkdur_all_sum_w", "wbsteps_all_sum_w"],
+    "Pattern": ["wb_all_sum_w", "wb_10_sum_w", "wb_30_sum_w", "wb_60_sum_w",
+                "wbdur_all_p90_w", "wbdur_all_var_w"],
+    "Pace": ["ws_1030_avg_w", "ws_30_avg_w", "ws_10_p90_w", "ws_30_p90_w",
+             "strlen_1030_avg_w", "strlen_30_avg_w"],
+    "Rhythm": ["cadence_all_avg_w", "cadence_30_avg_w", "cadence_30_p90_w",
+               "strdur_30_avg_w"],
+    "Variability": ["ws_30_var_w"],
+}
+DMO_DOMAIN_LABELS = {
+    "Amount": "Amount · how much",
+    "Pattern": "Pattern · walking bouts",
+    "Pace": "Pace · speed & stride",
+    "Rhythm": "Rhythm · step timing",
+    "Variability": "Variability · consistency",
+}
+
+def selected_dmo_features(domains):
+    """'All' means all 19; multiple domains combine without duplicate features."""
+    if not domains or "All" in domains:
+        return DMO_FEATURES.copy()
+    selected = {feature for domain in domains for feature in DMO_DOMAINS.get(domain, [])}
+    return [feature for feature in DMO_FEATURES if feature in selected]
+
+assert set(f for features in DMO_DOMAINS.values() for f in features) == set(DMO_FEATURES)
+assert sum(map(len, DMO_DOMAINS.values())) == len(DMO_FEATURES)
+
 
 # ============================================================
 # Watermark removed.
@@ -253,7 +277,7 @@ st.markdown("""
 <style>
 :root { --xai-navy:#17324d; --xai-text:#23364b; --xai-muted:#56677a; --xai-line:#dbe4ed; }
 section.main > div.block-container, [data-testid="stMainBlockContainer"] {
-    padding-top: .75rem !important; padding-bottom: 1.25rem !important;
+    padding-top: .18rem !important; padding-bottom: 1.25rem !important;
     max-width: 1600px !important;
 }
 [data-testid="stVerticalBlock"] { gap: .55rem !important; }
@@ -306,7 +330,7 @@ st.markdown("""<style>
 st.markdown("""
 <style>
 [data-testid="stSidebar"] { background: #101b30 !important; }
-[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] { padding-top: 2.1rem !important; }
+[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] { padding-top: .55rem !important; }
 [data-testid="stSidebar"] .sidebar-section-title {
     color: #f8fafc !important; font-size: 1.03rem !important;
     font-weight: 800 !important; letter-spacing: .045em;
@@ -325,6 +349,19 @@ st.markdown("""
 }
 [data-testid="stSidebar"] .sidebar-download-divider {
     border-top: 1px solid #334155; margin: 1.4rem 0 .8rem;
+}
+/* Only the Load patient form submit button: black background, white text. */
+[data-testid="stSidebar"] [data-testid="stForm"]:has([data-testid="stSelectbox"] [aria-label="Select patient"]) [data-testid="stFormSubmitButton"] button,
+[data-testid="stSidebar"] [data-testid="stForm"]:has([data-testid="stSelectbox"]) [data-testid="stFormSubmitButton"] button {
+    background: #000000 !important; border-color: #000000 !important;
+    color: #ffffff !important; font-weight: 750 !important;
+}
+[data-testid="stSidebar"] [data-testid="stForm"] [data-testid="stFormSubmitButton"] button *,
+[data-testid="stSidebar"] [data-testid="stForm"] [data-testid="stFormSubmitButton"] button:hover * {
+    color: #ffffff !important;
+}
+[data-testid="stSidebar"] [data-testid="stForm"] [data-testid="stFormSubmitButton"] button:hover {
+    background: #171717 !important; border-color: #171717 !important;
 }
 [data-testid="stSidebar"] .st-key-patient_pdf_download button {
     background: #e7f2ff !important; color: #0c2c53 !important;
@@ -412,57 +449,86 @@ def calc_progression(group_df, min_progression_points=2):
 
 @st.cache_data
 def load_empirical_ms_dataset():
-    primary_path = "MSFinal.csv"
-    fallback_path = r"D:\MS DATA\MSFinal.csv"
-    
-    if os.path.exists(primary_path):
-        target_path = primary_path
-    elif os.path.exists(fallback_path):
-        target_path = fallback_path
-    else:
-        np.random.seed(42)
-        n_samples = 300
-        pids = np.random.choice([10376, 10377, 24680, 25003, 26001, 27005], size=n_samples)
-        tpoints = np.random.choice(['t1', 't2', 't3', 't4', 't5'], size=n_samples)
-        
-        df_dummy = pd.DataFrame({
-            'Local Participant': pids,
-            'timepoints': tpoints,
-            'age': np.random.randint(35, 60, size=n_samples),
-            'gender': np.random.choice(['Male', 'Female'], size=n_samples),
-            'mstype': np.random.choice(['Secondary Progressive MS', 'Relapsing Remitting MS', 'Primary Progressive MS'], size=n_samples),
-            'EDSS score': np.random.uniform(2.0, 6.5, size=n_samples),
-            'numrelapse2': np.random.randint(0, 3, size=n_samples),
-            'walkdur_all_sum_w': np.random.uniform(50, 400, size=n_samples),
-            'wbsteps_all_sum_w': np.random.randint(1000, 6000, size=n_samples),
-            'ws_30_avg_w': np.random.uniform(0.5, 1.4, size=n_samples),
-            'ws_30_p90_w': np.random.uniform(0.6, 1.6, size=n_samples),
-            'cadence_all_avg_w': np.random.uniform(70, 120, size=n_samples),
-            'strlen_30_avg_w': np.random.uniform(0.4, 0.9, size=n_samples),
-            'cadence_all_var_w': np.random.uniform(2, 15, size=n_samples),
-            '1drug': np.random.choice(['Glatiramer Acetate', 'Interferon', 'Ocrelizumab', 'Fampyra', 'Ponesimod', 'Natalizumab', 'Fingolimod', 'Siponimod', 'Ofatumumab', 'Cladribine', 'Alemtuzumab', 'Dimethyl Fumarate', 'Teriflunomide'], size=n_samples)
-        })
-        return df_dummy, "Cohort dataset initialized."
-
+    # Use the original MS_dataset file, without synthesising clinical records.
+    candidates = ["MS_dataset.csv", "MS_dataset(1).csv", r"D:\MS DATA\MS_dataset.csv"]
+    target_path = next((p for p in candidates if os.path.isfile(p)), None)
+    if target_path is None:
+        st.error("MS_dataset.csv not found. Place it beside this Streamlit application.")
+        st.stop()
     df = pd.read_csv(target_path, low_memory=False)
     df.columns = df.columns.str.strip()
-
-    # Count valid EDSS entries per patient
-    valid_counts = df.dropna(subset=['EDSS score']).groupby('Local Participant').size()
-    eligible_patients = valid_counts[valid_counts >= 3].index
-
-# Filter overall DataFrame
-    df = df[df['Local Participant'].isin(eligible_patients)].reset_index(drop=True)
-    continuous_cols = [
-        'age', 'EDSS score', 'numrelapse2', 'walkdur_all_sum_w', 
-        'wbsteps_all_sum_w', 'ws_30_avg_w', 'ws_30_p90_w', 
-        'cadence_all_avg_w', 'strlen_30_avg_w', 'cadence_all_var_w'
-    ]
-    for col in continuous_cols:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(df[col].median())
-
-    return df, f"Dataset loaded successfully ({df.shape[0]} records)."
+    required = ["participantid", "visit.number", "edfscr1l"] + DMO_FEATURES
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        st.error(f"Required MS_dataset columns missing: {missing}")
+        st.stop()
+    df = df.rename(columns={"participantid":"Local Participant", "visit.number":"timepoints", "edfscr1l":"EDSS score"})
+    df["timepoints"] = df["timepoints"].astype(str).str.strip().str.lower()
+    df = df[df["timepoints"].str.fullmatch(r"t[1-5]")].copy()
+    df["EDSS score"] = pd.to_numeric(df["EDSS score"], errors="coerce")
+    # Never impute the outcome: only actual observed numerical EDSS values count.
+    df.loc[~df["EDSS score"].between(0, 10), "EDSS score"] = np.nan
+    df = df.dropna(subset=["Local Participant"])
+    # Recover demographics from the complete longitudinal patient history BEFORE
+    # filtering visits by observed EDSS. Do not impute gender across patients.
+    df["_visit_number"] = pd.to_numeric(df["timepoints"].str.extract(r"t(\d+)")[0], errors="coerce")
+    df = df.sort_values(["Local Participant", "_visit_number"])
+    if "gender" not in df.columns:
+        df["gender"] = np.nan
+    df["gender"] = df["gender"].astype("string").str.strip().replace(
+        {"": pd.NA, "nan": pd.NA, "None": pd.NA, "Unknown": pd.NA})
+    # Carry t1 gender forward to t2–t5; backfill only when an earlier visit
+    # has no recorded gender but a later visit does.
+    df["gender"] = df.groupby("Local Participant")["gender"].transform(
+        lambda values: values.ffill().bfill()).fillna("Unknown")
+    if "age" not in df.columns:
+        df["age"] = np.nan
+    df["age"] = pd.to_numeric(df["age"], errors="coerce")
+    def _fill_patient_visit_ages(group):
+        known = group["age"].notna()
+        if not known.any():
+            return group
+        # Six-month intervals; use the closest actual age observation as
+        # anchor, retaining fractional years instead of inventing a birthdate.
+        visit = group["_visit_number"].to_numpy(dtype=float)
+        age = group["age"].to_numpy(dtype=float)
+        observed = np.flatnonzero(np.isfinite(age))
+        for idx in np.flatnonzero(~np.isfinite(age)):
+            nearest = observed[np.argmin(np.abs(visit[observed] - visit[idx]))]
+            age[idx] = age[nearest] + 0.5 * (visit[idx] - visit[nearest])
+        group["age"] = age
+        return group
+    df = df.groupby("Local Participant", group_keys=False).apply(_fill_patient_visit_ages)
+    df = df.drop(columns=["_visit_number"])
+    valid_counts = df.dropna(subset=["EDSS score"]).groupby("Local Participant").size()
+    eligible = valid_counts[valid_counts >= 3].index
+    df = df[df["Local Participant"].isin(eligible)].copy()
+    # Keep visits with actual EDSS scores for plotting and progression assessment.
+    df = df.dropna(subset=["EDSS score"]).copy()
+    if df.empty:
+        st.error("No participants have three valid longitudinal numerical EDSS observations.")
+        st.stop()
+    for col in DMO_FEATURES + ["age", "numrelapse2"]:
+        if col not in df.columns:
+            if col in DMO_FEATURES:
+                st.error(f"Missing requested DMO: {col}")
+                st.stop()
+            df[col] = np.nan
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    # Preserve actual measurements; fill missing predictor values only, not EDSS.
+    for col in DMO_FEATURES + ["numrelapse2"]:
+        median = df[col].median()
+        if pd.isna(median):
+            if col in DMO_FEATURES:
+                st.error(f"Requested DMO has no usable values: {col}")
+                st.stop()
+            median = 0.0
+        df[col] = df[col].fillna(median)
+    if "1drug" not in df: df["1drug"] = "No DMT Recorded"
+    # Gender already filled within each patient's longitudinal visits.
+    if "mstype" not in df: df["mstype"] = "Unknown"
+    df = df.sort_values(["Local Participant", "timepoints"]).reset_index(drop=True)
+    return df, f"MS_dataset loaded ({len(df)} eligible visit records; {df['Local Participant'].nunique()} participants)."
 
 df, data_status_msg = load_empirical_ms_dataset()
 
@@ -477,11 +543,7 @@ VISIT_DATETIME_MAPPING = {k: datetime.datetime.strptime(v, '%d %b %Y') for k, v 
 
 class MSClassifierEngine:
     def __init__(self):
-        self.features = [
-            'age', 'numrelapse2', 'walkdur_all_sum_w', 
-            'wbsteps_all_sum_w', 'ws_30_avg_w', 'ws_30_p90_w', 
-            'cadence_all_avg_w', 'strlen_30_avg_w', 'cadence_all_var_w'
-        ]
+        self.features = DMO_FEATURES.copy()
         self.scaler = MinMaxScaler()
         self.best_threshold = 0.5
         self.metrics = {}
@@ -496,8 +558,36 @@ class MSClassifierEngine:
         patient_prog = patient_prog.dropna(subset=['Progression_Target'])
         patient_prog['Progression_Target'] = patient_prog['Progression_Target'].astype(int)
 
-        latest_snapshots = data.sort_values('timepoints').groupby('Local Participant').last().reset_index()
-        df_train = pd.merge(latest_snapshots, patient_prog, on='Local Participant')
+        # Select one pre-outcome visit per participant, avoiding future-visit
+        # measurements as predictors of an already observed outcome.
+        selected_rows = []
+        for participant_id, visits in data.groupby('Local Participant'):
+            visits = visits.copy()
+            visits['_visit_order'] = pd.to_numeric(
+                visits['timepoints'].astype(str).str.extract(r't(\d+)')[0],
+                errors='coerce')
+            visits = visits.sort_values('_visit_order').reset_index(drop=True)
+            if len(visits) < 3:
+                continue
+            edss = visits['EDSS score'].to_numpy(dtype=float)
+            threshold = edss[0] + min_increase_for_progression(edss[0])
+            first_progression_idx = next(
+                (i for i in range(1, len(edss) - 1)
+                 if edss[i] >= threshold and edss[i + 1] >= threshold), None)
+            if first_progression_idx is not None:
+                feature_idx = first_progression_idx - 1
+                target = 1
+            else:
+                # First observed visit with at least two subsequent EDSS
+                # observations, allowing assessment of sustained progression.
+                feature_idx = 0
+                target = 0
+            row = visits.iloc[feature_idx].drop(labels=['_visit_order']).copy()
+            row['Progression_Target'] = target
+            selected_rows.append(row)
+        if not selected_rows:
+            raise ValueError('No eligible pre-outcome visits for model training.')
+        df_train = pd.DataFrame(selected_rows).reset_index(drop=True)
       
         X = df_train[self.features]
         y = df_train['Progression_Target']
@@ -707,11 +797,11 @@ class GeCoOracle:
 
     def find_counterexample(self, rule_conditions, target_class=1):
         if not rule_conditions:
-            return {"ws_30_p90_w": 0.80, "cadence_all_var_w": 0.30, "strlen_30_avg_w": 1.20}
+            return None
         
         has_stride_condition = any("strlen_30_avg_w" in cond or "Stride Length" in cond for cond in rule_conditions)
         if not has_stride_condition:
-            return {"ws_30_p90_w": 0.80, "cadence_all_var_w": 0.30, "strlen_30_avg_w": 1.20}
+            return None
             
         return None
 
@@ -962,23 +1052,23 @@ def draw_dmt_timeline_figure(patient_recs):
 # =====================================================================
 # 3. GLOBAL SIDEBAR STRUCTURE & PATIENT CONTEXT
 # =====================================================================
-unique_pids = sorted(list(set(df['Local Participant'].unique().tolist() + [10376, 10377])))
+unique_pids = sorted(df['Local Participant'].unique().tolist())
 with st.sidebar.container():
     st.markdown("""<div style="padding:0 0 1rem;border-bottom:1px solid #334155;margin-bottom:1rem">
     <div style="color:#7dd3fc;font-size:1.2rem;font-weight:800;line-height:1.35">MS-XAI: Human-Centred Explanation Interrogation</div>
-    <div style="color:#cbd5e1;font-size:.8rem;line-height:1.5;margin-top:.55rem">Supporting Clinical Reasoning and Decision-Making Through Interactive AI Explanations</div><div style="color:#cbd5e1;font-size:.76rem;line-height:1.55;margin-top:.65rem">A patient-centred dashboard that uses XGBoost to classify historical sustained disability progression in Multiple Sclerosis (MS) based on clinical and walking-related measurements, enabling clinicians to interrogate AI explanations, examine patient evidence, explore simulated scenarios, and make informed clinical judgements.</div>
+    <div style="color:#cbd5e1;font-size:.8rem;line-height:1.5;margin-top:.55rem">Supporting Clinical Reasoning and Decision-Making Through Interactive AI Explanations</div><div style="color:#cbd5e1;font-size:.76rem;line-height:1.55;margin-top:.65rem">A patient-centred dashboard that uses XGBoost to predict subsequently confirmed sustained disability progression in Multiple Sclerosis (MS) based on clinical and walking-related measurements, enabling clinicians to interrogate AI explanations, examine patient evidence, explore simulated scenarios, and make informed clinical judgements.</div>
     </div>""", unsafe_allow_html=True)
 with st.sidebar.container(key="patient_context_sidebar"):
     st.markdown(
     "<div class='sidebar-section-title'>PATIENT CONTEXT</div>",
     unsafe_allow_html=True
         )
-    selected_pid = st.selectbox(
-        "Select patient",
-        options=unique_pids,
-        index=0,
-        key="main_patient_selector",
-    )
+    with st.form("patient_selection_form", border=False):
+        selected_pid = st.selectbox(
+            "Select patient", options=unique_pids, index=0,
+            key="main_patient_selector",
+        )
+        st.form_submit_button("Load patient", use_container_width=True)
 
 patient_records = df[df['Local Participant'] == selected_pid].sort_values('timepoints')
 if patient_records.empty:
@@ -998,7 +1088,7 @@ except (ValueError, IndexError, AttributeError) as exc:
 
 curr_edss_val = float(patient_records['EDSS score'].iloc[-1])
 baseline_edss_val = float(patient_records['EDSS score'].iloc[0])
-age_val = int(patient_records['age'].iloc[-1])
+age_val = int(patient_records['age'].iloc[-1]) if pd.notna(patient_records['age'].iloc[-1]) else 0
 gender_val = str(patient_records['gender'].iloc[-1]) if 'gender' in patient_records.columns else "Female"
 mstype_val = str(patient_records['mstype'].iloc[-1]) if 'mstype' in patient_records.columns else "Primary Progressive MS"
 current_dmt_val = str(patient_records['1drug'].iloc[-1]) if '1drug' in patient_records.columns and pd.notna(patient_records['1drug'].iloc[-1]) else "Fampyra"
@@ -1058,8 +1148,8 @@ elif len(dmt_timepoints) > 1 and str(dmt_timepoints[0]).lower() in VISIT_DATETIM
 else:
     current_dmt_duration_str = f"{len(dmt_timepoints)*6} Months"
 
-alert_color = "#dc2626" if prog_risk >= 0.60 else ("#d97706" if prog_risk >= 0.30 else "#16a34a")
-alert_bg = "#fef2f2" if prog_risk >= 0.60 else ("#fffbe1" if prog_risk >= 0.30 else "#f0fdf4")
+alert_color = "#dc2626" if prog_risk >= 0.60 else ("#2563eb" if prog_risk >= 0.30 else "#16a34a")
+alert_bg = "#fef2f2" if prog_risk >= 0.60 else ("#eff6ff" if prog_risk >= 0.30 else "#f0fdf4")
 alert_border = "#fca5a5" if prog_risk >= 0.60 else ("#fcd34d" if prog_risk >= 0.30 else "#86efac")
 alert_label = "HIGH" if prog_risk >= 0.60 else ("MODERATE" if prog_risk >= 0.30 else "LOW")
 
@@ -1573,7 +1663,6 @@ with st.container(border=True, key="patient_summary_white_box"):
     st.markdown(render_upper_section(), unsafe_allow_html=True)
     _open_treatment_history = st.button(
         "Observed Treatment History",
-        icon=":material/medication:",
         key="open_medication_timeline",
         help="Open the selected patient's detailed medication history",
     )
@@ -1809,35 +1898,43 @@ _nav_page = st.radio(
     key="xai_navigation_radio", label_visibility="collapsed",
 )
 st.session_state["xai_active_page"] = _nav_page
-# Hide the sidebar while viewing cohort comparisons, restoring it on other pages.
-# The sidebar widgets and their patient selection remain in session state.
-if _nav_page == "Patient Cohort Evidence Comparison":
-    st.markdown("""<style>
-    [data-testid="stSidebar"] {display:none !important;}
-    [data-testid="stSidebarCollapsedControl"] {display:none !important;}
-    [data-testid="stAppViewContainer"] > section[data-testid="stMain"] {
-        width:100% !important; margin-left:0 !important;
-    }
-    </style>""", unsafe_allow_html=True)
+# Keep the patient-selection sidebar visible on every dashboard tab.
 
 # Account/settings menu at top-right, with the former clinical judgement audit.
 _settings_spacer, _settings_col = st.columns([12, 1])
 with _settings_col:
     with st.popover("⚙️", help="Settings · Clinical judgement and audit trail"):
         st.markdown("### Feature Interrogation · Session Records")
+        st.markdown("""
+        <style>
+/* Hide expand_more text from the Settings popover */
+[data-testid="stPopover"] button span[data-testid="stIconMaterial"] {
+    font-size: 0 !important;
+    width: 0 !important;
+    display: none !important;
+}
+
+/* Keep Settings button compact */
+[data-testid="stPopover"] button {
+    min-width: 40px !important;
+}
+</style>
+""", unsafe_allow_html=True)
         with st.container():
             st.markdown("**Clinical Judgement · Recorded interpretation**")
-            _judge_feature = st.selectbox(
+            with st.form(f"clinical_judgement_form_{selected_pid}", border=False):
+                _judge_feature = st.selectbox(
                 "Feature to assess", predictor.features,
                 format_func=lambda f: FEATURE_DISPLAY_NAMES.get(f, f),
                 key=f"judgement_feature_{selected_pid}")
-            _judge_status = st.selectbox(
+                _judge_status = st.selectbox(
                 "Clinical plausibility", ["Plausible", "Questionable", "More evidence required"],
                 key=f"judgement_status_{selected_pid}")
-            _judge_comment = st.text_area(
+                _judge_comment = st.text_area(
                 "Clinical comments / supporting evidence", placeholder="Explain the clinical reasoning, uncertainty or additional evidence needed...",
                 key=f"judgement_comment_{selected_pid}")
-            if st.button("Save interpretation", key=f"save_judgement_{selected_pid}", type="primary"):
+                _save_judgement = st.form_submit_button("Save interpretation", type="primary")
+            if _save_judgement:
                 st.session_state.setdefault("clinical_assessments", {})
                 _assessment_id = f"{selected_pid}|{_judge_feature}"
                 _shap_idx = predictor.features.index(_judge_feature)
@@ -3939,10 +4036,25 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
         font-weight:720!important;color:#17324d!important;line-height:1.4!important;}
     .clinical-title-row .info-tooltip {margin-left:0!important;font-size:15px!important;}
     </style>""", unsafe_allow_html=True)
+    st.markdown("""<style>
+    .st-key-overview_edss_card, .st-key-overview_shap_card {height:100%;}
+    .st-key-overview_edss_card [data-testid="stVerticalBlock"],
+    .st-key-overview_shap_card [data-testid="stVerticalBlock"] {gap:.28rem!important;}
+    .st-key-overview_shap_card [data-testid="stPlotlyChart"] {margin:0!important;}
+    .st-key-overview_shap_card [data-testid="stForm"] {margin:0!important;}
+    .st-key-overview_shap_card [data-testid="stForm"] [data-testid="stHorizontalBlock"] {align-items:end!important;}
+    .st-key-overview_shap_card [data-testid="stFormSubmitButton"] button {white-space:nowrap;font-size:.8rem;}
+    [data-testid="stSidebar"] .st-key-patient_context_sidebar [data-testid="stFormSubmitButton"] button {
+        background:#050505!important;color:#fff!important;border:1px solid #050505!important;
+        font-weight:750!important;opacity:1!important;
+    }
+    [data-testid="stSidebar"] .st-key-patient_context_sidebar [data-testid="stFormSubmitButton"] button * {color:#fff!important;}
+    [data-testid="stSidebar"] .st-key-patient_context_sidebar [data-testid="stFormSubmitButton"] button:hover {background:#202020!important;}
+    </style>""",unsafe_allow_html=True)
     st.markdown("### Patient Progression & Model Reasoning")
     edss_left, shap_right = st.columns([1, 1], gap="medium")
     with edss_left:
-        with st.container(border=True):
+        with st.container(border=True, key="overview_edss_card"):
             _visits = patient_records.copy()
             _visits["_visit_order"] = pd.to_numeric(
                 _visits["timepoints"].astype(str).str.extract(r"(\d+)")[0], errors="coerce"
@@ -3965,8 +4077,8 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             _inline_agreement = ""
             if _agree is not None:
                 _agreement_text = "Model and recorded outcome agree" if _agree else "Model and recorded outcome differ"
-                _agreement_color = "#166534" if _agree else "#92400e"
-                _agreement_bg = "#dcfce7" if _agree else "#fef3c7"
+                _agreement_color = "#166534" if _agree else "#991b1b"
+                _agreement_bg = "#dcfce7" if _agree else "#fee2e2"
                 _inline_agreement = (f'<span class="clinical-status" style="margin-left:15px;color:{_agreement_color};'
                                      f'background:{_agreement_bg}">{_agreement_text}</span>')
             st.markdown("""
@@ -4002,9 +4114,9 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             _edss_fig.add_hline(y=_base, line_dash="dash", line_color="#64748b", line_width=2,
                                annotation_text=f"EDSS at First Visit: {_base:g}", annotation_position="bottom right",
                                annotation_font_color="#64748b")
-            _edss_fig.add_hline(y=_level, line_dash="dash", line_color="#e76f51", line_width=2,
+            _edss_fig.add_hline(y=_level, line_dash="dash", line_color="#dc2626", line_width=2,
                                annotation_text=f"Progression threshold: {_level:g}", annotation_position="top right",
-                               annotation_font_color="#c75a42")
+                               annotation_font_color="#b91c1c")
             # Highlight the first of two consecutive qualifying follow-ups,
             # not merely the first threshold crossing.
             _confirmed_pair = None
@@ -4049,10 +4161,10 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             st.caption("Model score for progression")
             st.markdown(f"<div style='font-size:23px;font-weight:750;color:#0f172a'>{prog_risk:.1%} <span style='font-size:11px;font-weight:400;color:#64748b'>Using the patient's recorded measurements</span></div>", unsafe_allow_html=True)
             st.progress(min(max(float(prog_risk), 0.0), 1.0))
-            st.caption("Recorded EDSS shows observed disability over visits. The XGBoost score classifies historical progression; it is not a validated future-risk estimate.")
+            st.caption("Recorded EDSS shows observed disability over visits. The XGBoost model uses patients’ clinical and walking-related measurements to predict subsequently confirmed sustained disability progression from measurements at an earlier visit.")
             
     with shap_right:
-        with st.container(border=True):
+        with st.container(border=True, key="overview_shap_card"):
             st.markdown("""<div class="clinical-title-row">
               <span class="clinical-title-text">What influenced the AI classification?</span>
               <span class="info-tooltip" tabindex="0" aria-label="About feature contributions">ⓘ
@@ -4062,10 +4174,25 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
                 These are model patterns, not evidence that a measurement causes progression.</span>
               </span></div>""", unsafe_allow_html=True)
             _shap = np.asarray(predictor.compute_patient_shap(patient_records), dtype=float).reshape(-1)
+            with st.form("overview_shap_domains_form", border=False):
+                _domain_select_col, _domain_button_col = st.columns([4.3, 1.3], gap="small", vertical_alignment="bottom")
+                with _domain_select_col:
+                    _overview_domains = st.multiselect(
+                        "Mobility domains", ["All"] + list(DMO_DOMAINS), default=["All"],
+                        format_func=lambda d: "All · 19 measures" if d == "All" else DMO_DOMAIN_LABELS[d],
+                        key="overview_shap_dmo_domains",
+                        help="Choose several domains to combine their measurements; All shows every DMO.",
+                    )
+                with _domain_button_col:
+                    st.form_submit_button("Select domains", use_container_width=True)
+            _overview_features = selected_dmo_features(_overview_domains)
             _shap_df = pd.DataFrame({
                 "Feature": [FEATURE_DISPLAY_NAMES[f] for f in predictor.features],
+                "Raw feature": predictor.features,
                 "Contribution": _shap
             })
+            _shap_df = _shap_df[_shap_df["Raw feature"].isin(_overview_features)].copy()
+            st.caption(f"Showing {len(_shap_df)} of {len(predictor.features)} mobility measures")
             _shap_df["Direction"] = np.where(_shap_df["Contribution"] >= 0,
                 "Towards Sustained Disability Progression", "Against Sustained Disability Progression")
             _shap_df = _shap_df.iloc[np.argsort(np.abs(_shap_df["Contribution"].values))]
@@ -4074,10 +4201,10 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
                     "Towards Sustained Disability Progression": "#dc2626", "Against Sustained Disability Progression": "#2563eb"})
             _fig_shap.update_traces(hovertemplate="%{y}<br>Model contribution: %{x:+.3f}<extra></extra>")
             _fig_shap.update_layout(
-                height=390, margin=dict(l=8, r=14, t=10, b=65),
+                height=max(290, 120 + 25 * len(_overview_features)), margin=dict(l=8, r=14, t=10, b=85),
                 xaxis_title="Influence on model classification", yaxis_title="",
                 paper_bgcolor="white", plot_bgcolor="white",
-                font=dict(family="Inter, Segoe UI, sans-serif", color="#475569", size=12),
+                font=dict(family="Inter, Segoe UI, sans-serif", color="#475569", size=10),
                 legend=dict(title_text="", orientation="h", y=-0.30, x=0.03),
                 bargap=0.28
             )
@@ -4101,22 +4228,27 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
                 st.markdown(f"<span style='color:#1d4ed8;font-weight:700'>Against Sustained Disability Progression:</span> "
                             f"{html.escape(_down_label)} had the strongest influence on identifying that the patient has not experienced sustained disability progression.",
                             unsafe_allow_html=True)
-            st.caption("SHAP contributions show which clinical and walking measurements support or oppose the model's recorded-progression classification; they do not establish causes.")
+            st.caption("SHAP contributions show which clinical and walking measurements support or oppose the model's subsequently confirmed progression classification; they do not establish causes.")
     st.divider()
-    st.markdown("### Feature Interrogation · SHAP-ranked feature and hypothetical scenario")
-    st.caption("Choose a feature to update the plots automatically. Select a scenario and adjust its value, then click Apply scenario to test the hypothetical change.")
+    st.markdown("### Patient Measurement Changes & Model Risk Sensitivity")
+    st.caption("See how the patient's measurements have changed over time and how changing a measurement might affect the AI model's classification score.")
     # Shared first-tab controls for recorded trajectory and hypothetical XGBoost sensitivity.
     # Draft controls are separate from the scenario currently shown in the plots.
-    _draft_feature_col, _draft_scenario_col, _draft_slider_col, _apply_col, _reset_col = st.columns([2.1, 2.3, 2.0, 1.0, 1.0], gap="small", vertical_alignment="bottom")
+    # Compact controls: feature selection and hypothetical value are separate
+    # submit-only forms, so editing widgets does not rerun the dashboard.
+    _draft_feature_col, _draft_slider_col = st.columns([1, 1.55], gap="medium", vertical_alignment="bottom")
     with _draft_feature_col:
-        _draft_feature = st.selectbox(
-            "Select a SHAP-ranked feature",
-            sorted(_interrogation_options, key=lambda f: _rank_by_feature[f]),
-            format_func=lambda f: f"Rank {_rank_by_feature[f]+1} of {len(predictor.features)} · {FEATURE_DISPLAY_NAMES.get(f,f)}",
-            key="overview_trajectory_feature",
-        )
-    # Feature selection immediately changes both plots to the recorded feature.
-    # Only the scenario/slider need Apply scenario to change a plotted value.
+        with st.form(f"risk_feature_form_{selected_pid}", border=False):
+            _feature_input_col, _feature_submit_col = st.columns([3.5, 1.2], gap="small", vertical_alignment="bottom")
+            with _feature_input_col:
+                _draft_feature = st.selectbox(
+                    "Select a SHAP-ranked feature",
+                    sorted(_interrogation_options, key=lambda f: _rank_by_feature[f]),
+                    format_func=lambda f: f"Rank {_rank_by_feature[f]+1} of {len(predictor.features)} · {FEATURE_DISPLAY_NAMES.get(f,f)}",
+                    key="overview_trajectory_feature",
+                )
+            with _feature_submit_col:
+                st.form_submit_button("Select feature", use_container_width=True)
     _applied_key = f"overview_applied_scenario_{selected_pid}"
     if st.session_state.get(_applied_key, {}).get("feature") != _draft_feature:
         st.session_state[_applied_key] = {"feature": _draft_feature, "value": float(patient_records[_draft_feature].iloc[-1])}
@@ -4128,66 +4260,43 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
     _actual = float(patient_base_dict[_scenario_feature])
     _feat_min = min(float(df[_scenario_feature].min()), _actual)
     _feat_max = max(float(df[_scenario_feature].max()), _actual)
-    if _scenario_feature == "age":
-        _feat_max = max(_feat_max, _actual + 20)
     if _feat_max <= _feat_min:
         _feat_max = _feat_min + 1
-    _is_integer = _scenario_feature in ("age", "numrelapse2", "wbsteps_all_sum_w")
+    _is_integer = _scenario_feature in ("age", "numrelapse2", "wbsteps_all_sum_w", "wb_all_sum_w", "wb_10_sum_w", "wb_30_sum_w", "wb_60_sum_w")
     if _is_integer:
         _feat_min, _feat_max = int(np.floor(_feat_min)), int(np.ceil(_feat_max))
-    _scenario_sentences = {
-        "age": ("What if the patient's age were younger than the recorded age?", "What if the patient's age stayed at the recorded age?", "What if the patient's age were older than the recorded age?"),
-        "numrelapse2": ("What if fewer relapses had been recorded over the past two years?", "What if the recorded relapse count stayed unchanged?", "What if more relapses had been recorded over the past two years?"),
-        "walkdur_all_sum_w": ("What if the recorded total walking duration were shorter?", "What if total walking duration remained at its recorded value?", "What if the recorded total walking duration were longer?"),
-        "wbsteps_all_sum_w": ("What if the patient had taken fewer total walking steps?", "What if the total walking steps stayed at the recorded value?", "What if the patient had taken more total walking steps?"),
-        "ws_30_avg_w": ("What if the patient's average walking speed were slower?", "What if average walking speed remained unchanged?", "What if the patient's average walking speed were faster?"),
-        "ws_30_p90_w": ("What if the patient's peak gait speed were lower?", "What if peak gait speed remained unchanged?", "What if the patient's peak gait speed were higher?"),
-        "cadence_all_avg_w": ("What if the patient walked with a lower average cadence?", "What if average cadence remained at the recorded value?", "What if the patient walked with a higher average cadence?"),
-        "strlen_30_avg_w": ("What if the patient's average stride length were shorter?", "What if average stride length remained unchanged?", "What if the patient's average stride length were longer?"),
-        "cadence_all_var_w": ("What if the patient's cadence variability were lower?", "What if cadence variability remained unchanged?", "What if the patient's cadence variability were higher?"),
-    }
-    _sentences = _scenario_sentences[_scenario_feature]
-    with _draft_scenario_col:
-        _choice = st.selectbox("Select a scenario", options=range(3),
-                               format_func=lambda i: _sentences[i],
-                               key=f"risk_scenario_choice_{selected_pid}_{_scenario_feature}")
-    _span = _feat_max - _feat_min
-    _lower_test = max(_feat_min, _actual - 0.2 * _span)
-    _higher_test = min(_feat_max, _actual + 0.2 * _span)
-    _suggested = [_lower_test, _actual, _higher_test][_choice]
-    if _is_integer:
-        _suggested = int(round(_suggested))
-    # A scenario selection resets only this sensitivity slider, not the tree controls.
-    _choice_token = f"{selected_pid}|{_scenario_feature}|{_choice}"
-    if st.session_state.get("_risk_choice_token") != _choice_token:
-        st.session_state["_risk_choice_token"] = _choice_token
-        st.session_state["_risk_slider_value"] = _suggested
-        st.session_state[f"risk_slider_{selected_pid}_{_scenario_feature}_{_choice}"] = _suggested
-    _slider_key = f"risk_slider_{selected_pid}_{_scenario_feature}_{_choice}"
-    _risk_slider_value = min(_feat_max, max(_feat_min, st.session_state.get(_slider_key, _suggested)))
-    if _is_integer:
-        _risk_slider_value = int(round(_risk_slider_value))
-    with _draft_slider_col:
-        _value = st.slider("Adjust the hypothetical value", min_value=_feat_min,
-                           max_value=_feat_max, value=_risk_slider_value,
-                           step=1 if _is_integer else 0.01,
-                           key=f"risk_slider_{selected_pid}_{_scenario_feature}_{_choice}")
-    st.session_state["_risk_slider_value"] = _value
-    _applied_key = f"overview_applied_scenario_{selected_pid}"
     if _applied_key not in st.session_state:
         st.session_state[_applied_key] = {"feature": _draft_feature, "value": float(patient_base_dict[_draft_feature])}
-    with _apply_col:
-        _apply_scenario = st.button("Apply scenario", key=f"overview_apply_{selected_pid}", use_container_width=True, type="primary")
     def _reset_overview_scenario():
+        # Form callbacks execute before widgets are instantiated on the next rerun.
+        # Reset the applied value and the slider, then clear the complete patient
+        # tracking history (all features, not only the currently selected one).
         _base = float(patient_base_dict[_draft_feature])
         st.session_state[_applied_key] = {"feature": _draft_feature, "value": _base}
-        _slider_key = f"risk_slider_{selected_pid}_{_draft_feature}_{_choice}"
-        st.session_state[_slider_key] = int(round(_base)) if _is_integer else _base
-        st.session_state["_risk_slider_value"] = st.session_state[_slider_key]
-
-    with _reset_col:
-        st.button("Reset scenario", key=f"overview_reset_{selected_pid}",
-                  use_container_width=True, on_click=_reset_overview_scenario)
+        st.session_state[f"risk_slider_{selected_pid}_{_draft_feature}"] = (
+            int(round(_base)) if _is_integer else _base
+        )
+        for _key in list(st.session_state.get("pdp_history", {})):
+            if str(_key).startswith(f"{selected_pid}|"):
+                st.session_state["pdp_history"].pop(_key, None)
+                st.session_state.pop(f"pdp_last_{_key}", None)
+    with _draft_slider_col:
+        with st.form(f"risk_sensitivity_form_{selected_pid}_{_scenario_feature}", border=False):
+            _slider_col, _apply_col, _reset_col = st.columns([3.6, 1.2, 1.2], gap="small", vertical_alignment="bottom")
+            with _slider_col:
+                _slider_key = f"risk_slider_{selected_pid}_{_scenario_feature}"
+                _risk_slider_value = st.session_state.get(_slider_key, _actual)
+                _risk_slider_value = min(_feat_max, max(_feat_min, _risk_slider_value))
+                if _is_integer:
+                    _risk_slider_value = int(round(_risk_slider_value))
+                _value = st.slider("Hypothetical measurement", min_value=_feat_min,
+                                   max_value=_feat_max, value=_risk_slider_value,
+                                   step=1 if _is_integer else 0.01, key=_slider_key)
+            with _apply_col:
+                _apply_scenario = st.form_submit_button("Apply scenario", type="primary", use_container_width=True)
+            with _reset_col:
+                st.form_submit_button("Reset scenario", use_container_width=True,
+                                      on_click=_reset_overview_scenario)
     if _apply_scenario:
         st.session_state[_applied_key] = {"feature": _draft_feature, "value": float(_value)}
     _applied = st.session_state[_applied_key]
@@ -4351,15 +4460,25 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             )
     with _sensitivity_col:
         with st.container(border=True):
-            st.markdown("""<div class="clinical-title-row">
-              <span class="clinical-title-text">Single-feature risk sensitivity</span>
-              <span class="info-tooltip" tabindex="0" aria-label="About single-feature risk sensitivity">ⓘ
-                <span class="tooltiptext"><b>How to read this chart</b><br>
-                The line shows how the original XGBoost classification score changes when the
-                selected measurement is varied while other measurements stay fixed.
-                The recorded and hypothetical values are marked separately. These are retrospective
-                model scores, not validated future risks or treatment effects.</span>
-              </span></div>""", unsafe_allow_html=True)
+            st.markdown(f"""
+        <div class="clinical-title-row">
+            <span class="clinical-title-text">
+                Model Risk Sensitivity · {selected_pdp_display_label}
+            </span>
+            <span class="info-tooltip" tabindex="0"
+                  aria-label="About single-feature risk sensitivity">ⓘ
+                <span class="tooltiptext">
+                    <b>How to read this chart</b><br>
+                    The line shows how the original XGBoost classification
+                    score changes when the selected measurement is varied
+                    while other measurements stay fixed.
+                    The recorded and hypothetical values are marked separately.
+                    These are retrospective model scores, not validated
+                    future risks or treatment effects.
+                </span>
+            </span>
+        </div>
+    """, unsafe_allow_html=True)
             plot_min = min(feat_min, reference_val, scenario_val)
             plot_max = max(feat_max, scenario_val, plot_min + 1e-6)
             x_pdp = np.linspace(plot_min, plot_max, 60)
@@ -4372,15 +4491,18 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
 
             fig_pdp = go.Figure()
             fig_pdp.add_trace(go.Scatter(
-                x=x_pdp, y=y_pdp, mode="lines", name="Risk sensitivity",
+                x=x_pdp, y=y_pdp, mode="lines", name="Patient-specific sensitivity",
                 line=dict(color="#0284c7", width=3)
             ))
-            fig_pdp.add_vline(x=reference_val, line_dash="dash", line_color="#64748b",
-                              annotation_text=f"Patient baseline ({_sens_fmt(selected_pdp_feature, reference_val)})",
-                              annotation_position="top left")
-            fig_pdp.add_vline(x=scenario_val, line_dash="solid", line_color="#dc2626",
-                              annotation_text=f"Scenario ({_sens_fmt(selected_pdp_feature, scenario_val)})",
-                              annotation_position="top right")
+            _reference_sample = pd.to_numeric(patient_level_cohort[selected_pdp_feature], errors="coerce").dropna()
+            if len(_reference_sample) >= 5:
+                _typical_lo, _typical_hi = [float(v) for v in _reference_sample.quantile([.05, .95])]
+                fig_pdp.add_vrect(x0=_typical_lo, x1=_typical_hi, fillcolor="#93c5fd",
+                                  opacity=.16, line_width=0, layer="below",
+                                  annotation_text="Cohort 5th–95th percentile",
+                                  annotation_position="bottom left")
+            fig_pdp.add_vline(x=reference_val, line_dash="dash", line_color="#2563eb")
+            fig_pdp.add_vline(x=scenario_val, line_dash="solid", line_color="#dc2626")
             fig_pdp.add_trace(go.Scatter(
                 x=[reference_val], y=[base_risk * 100], mode="markers",
                 marker=dict(size=12, color="#2563eb", line=dict(color="white", width=2)),
@@ -4389,18 +4511,32 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             fig_pdp.add_trace(go.Scatter(
                 x=[scenario_val], y=[scenario_risk * 100], mode="markers",
                 marker=dict(size=14, color="#dc2626", line=dict(color="white", width=2)),
-                name="Scenario", hovertemplate="Scenario risk: %{y:.0f}%<extra></extra>"
+                name="Applied scenario", hovertemplate="Applied classification score: %{y:.1f}%<extra></extra>"
             ))
+            
+            # Match the adjacent longitudinal chart height and eliminate Plotly's
+            # oversized automatic top margin while retaining readable annotations.
             fig_pdp.update_layout(
-                title=dict(text=f"Single-feature XGBoost sensitivity: {selected_pdp_display_label}", y=0.96, font=dict(size=14)), height=390,
-                margin=dict(l=55, r=25, t=75, b=65), plot_bgcolor="white", paper_bgcolor="white",
+                height=390,
+                margin=dict(l=55, r=18, t=38, b=65),
+                paper_bgcolor="white", plot_bgcolor="white",
                 font=dict(family="Inter, Segoe UI, sans-serif", color="#475569", size=12),
-                xaxis=dict(title=selected_pdp_display_label, gridcolor="#f1f5f9"),
-                yaxis=dict(title="Retrospective XGBoost classification score (%)", range=[0, 100], gridcolor="#f1f5f9")
+                legend=dict(orientation="h", yanchor="bottom", y=1.01,
+                            xanchor="right", x=1, font=dict(size=10)),
+                xaxis=dict(automargin=True, gridcolor="#f1f5f9"),
+                yaxis=dict(automargin=True, gridcolor="#e2e8f0",
+                           title="XGBoost classification score (%)"),
             )
             st.plotly_chart(fig_pdp, width="stretch", config={"displayModeBar": False}, key="plot_line_4944")
-            st.caption("The curve shows how the original XGBoost classification score changes when this feature varies. Blue marks the recorded value; red marks the hypothetical value. Other measurements stay fixed; scores are not validated future risks.")
-
+            st.markdown(f"**Recorded score: {base_risk*100:.1f}%** · **Applied score: {scenario_risk*100:.1f}%** · **Change: {(scenario_risk-base_risk)*100:+.1f} percentage points**")
+            if len(_reference_sample) >= 5:
+                _range_lo, _range_hi = float(_reference_sample.min()), float(_reference_sample.max())
+                st.caption(f"Observed cohort range: {_range_lo:.2f}–{_range_hi:.2f}; typical (5th–95th percentile): {_typical_lo:.2f}–{_typical_hi:.2f}.")
+                if scenario_val < _typical_lo or scenario_val > _typical_hi:
+                    st.warning("Applied measurement is outside the cohort's typical range; interpret this hypothetical combination cautiously.")
+                _corr = patient_level_cohort[predictor.features].corr(numeric_only=True)[selected_pdp_feature].drop(labels=[selected_pdp_feature]).dropna()
+                _related = _corr[_corr.abs() >= .8].sort_values(key=lambda x: x.abs(), ascending=False)
+                
     st.markdown("#### Tracking changes · Recorded and hypothetical scores")
     st.markdown("**Tracking changes · Recorded and hypothetical scores**")
     _patient_histories = st.session_state.get("pdp_history", {})
@@ -4463,6 +4599,8 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
         "strlen_30_avg_w": ("Stride length", "Test shorter or longer average stride length."),
         "cadence_all_var_w": ("Cadence variability", "Test lower or higher variability in cadence."),
     }
+    for _f in predictor.features:
+        _scenario_guidance.setdefault(_f, (FEATURE_DISPLAY_NAMES[_f], "Explore a lower or higher hypothetical recorded measurement."))
     _patient_scenario_id = str(selected_pid)
     if st.session_state.get("_pathway_scenario_patient") != _patient_scenario_id:
         st.session_state["_pathway_scenario_patient"] = _patient_scenario_id
@@ -4470,7 +4608,7 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
     _scenario_values = st.session_state["_pathway_scenario_values"]
 
     def build_plotly_decision_tree(tree_model, feature_names, patient_latest):
-        """Compact, collision-aware full surrogate tree; no marker dots."""
+        """Full-width, non-scrolling surrogate tree with wrapped node labels."""
         tree_ = tree_model.tree_
         children_l, children_r = tree_.children_left, tree_.children_right
         active = set()
@@ -4528,7 +4666,7 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
         fig.add_trace(go.Scatter(x=normal_x, y=normal_y, mode='lines',
             line=dict(color='#c5d2e2', width=1.5), hoverinfo='skip', showlegend=False))
         fig.add_trace(go.Scatter(x=active_x, y=active_y, mode='lines',
-            line=dict(color='#f59e0b', width=3.5), hoverinfo='skip', showlegend=False))
+            line=dict(color='#2563eb', width=3.5), hoverinfo='skip', showlegend=False))
         route_order = {node_id: idx + 1 for idx, node_id in enumerate(sorted(active, key=lambda z: depths[z]))}
         ann = []
         for n in range(tree_.node_count):
@@ -4537,24 +4675,28 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
                 pred = int(np.argmax(tree_.value[n][0]))
                 label = 'PROGRESSION' if pred else 'STABLE'
                 c = '#dc2626' if pred else '#16a34a'
-                label_text = (f'<b>{label}</b><br><i>n = {tree_.n_node_samples[n]}</i>' + (f'<br>Route step {route_order[n]}' if is_active else ''))
+                label_text = (f'<b>{label}</b><br><i>n = {tree_.n_node_samples[n]}</i>')
                 bg = '#0f172a' if is_active else '#ffffff'
                 fg = '#ffffff' if is_active else c
                 border = c
-                box_width = 77
+                box_width = 96
             else:
                 feature = feature_names[tree_.feature[n]]
                 threshold = float(tree_.threshold[n])
                 value = float(patient_latest.get(feature, 0))
                 comparison = "At/below" if value <= threshold else "Above"
                 branch = 'LEFT (≤)' if value <= threshold else 'RIGHT (>)'
-                label_text = (f'<b>{short.get(feature, FEATURE_DISPLAY_NAMES.get(feature, feature))}</b>'
+                import textwrap
+                _node_name = short.get(feature)
+                if _node_name is None:
+                    _node_name = "<br>".join(textwrap.wrap(FEATURE_DISPLAY_NAMES.get(feature, feature), width=19, break_long_words=False))
+                label_text = (f'<b>{_node_name}</b>'
                               f'<br>Rule: ≤ {threshold:.2f}'
                               f'<br><span style="color:#0369a1">Value: {value:.2f} ({comparison})</span>'
-                              + (f'<br><b>Step {route_order[n]}: {branch}</b>' if is_active else ''))
+                             )
                 bg, fg = '#ffffff', '#0f172a'
-                border = '#f59e0b' if is_active else '#94a3b8'
-                box_width = 94
+                border = '#2563eb' if is_active else '#94a3b8'
+                box_width = 120
             ann.append(dict(x=coords[n], y=-depths[n], xref='x', yref='y',
                 text=label_text, showarrow=False, align='center',
                 font=dict(family='Arial, sans-serif', size=11, color=fg),
@@ -4564,65 +4706,76 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
         # 14+ leaves cannot fit 94-pixel boxes into a narrow chart without
         # overlapping. Use Plotly's responsive container and narrower labels.
         fig.update_layout(
-            annotations=ann, height=535,
+            annotations=ann, height=750,
             margin=dict(l=12, r=12, t=38, b=35),
             paper_bgcolor='#ffffff', plot_bgcolor='#ffffff',
             xaxis=dict(visible=False, fixedrange=True,
                        range=[-0.65, max(1, len(leaves)-1)+0.65]),
             yaxis=dict(visible=False, fixedrange=True,
-                       range=[-max_depth-0.43, 0.43]),
+                       range=[-max_depth-0.55, 0.55]),
             showlegend=False, dragmode=False)
         return fig
 
 
-    st.markdown("#### Decision tree and what-if scenarios")
-    _tree_col, _whatif_col = st.columns([7, 3], gap="medium")
-    # Equal-height independently scrolling panels avoid blank space when controls expand.
-    with _whatif_col:
-        with st.container(height=650, border=True):
-            st.markdown("##### What-if scenarios · all features")
-            st.caption("Move a slider to test a measurement. The decision tree and summary update together.")
-            if st.button("↺ Reset all scenarios", key="pathway_reset_all", use_container_width=True):
+    st.markdown("#### Patient decision tree and hypothetical measurements")
+    # Expose every unique measurement used by a split anywhere in the displayed
+    # decision tree, not just those on the selected patient's highlighted route.
+    # This allows exploration of alternative branches without adding predictors
+    # that are absent from the surrogate tree.
+    _tree_split_indices = _tree_model.tree_.feature
+    _relevant_features = {
+        rulexai_engine.feature_names[int(i)]
+        for i in _tree_split_indices
+        if int(i) != _tree.TREE_UNDEFINED and int(i) >= 0
+    }
+    _tree_left, _sliders_right = st.columns([3, 1], gap="small")
+    with _sliders_right:
+        with st.container(border=True, height=750):
+            st.markdown("##### What-if measurements")
+            st.caption("All measurements used in the displayed decision tree, grouped by domain.")
+            _draft_pathway_values = {}
+            with st.form(f"pathway_scenarios_form_{selected_pid}", border=False):
+                _ordered_domains = list(DMO_DOMAINS.items())
+                _remaining = [f for f in _relevant_features if f not in DMO_FEATURES]
+                if _remaining:
+                    _ordered_domains.append(("Other", _remaining))
+                for _domain, _features in _ordered_domains:
+                    _visible = [f for f in _features if f in _relevant_features]
+                    if not _visible:
+                        continue
+                    st.markdown("**" + (DMO_DOMAIN_LABELS.get(_domain, "Other model inputs")) + "**")
+                    for _feat in _visible:
+                        _base = float(patient_base_dict[_feat])
+                        _lo = min(float(df[_feat].min()), _base)
+                        _hi = max(float(df[_feat].max()), _base)
+                        if _hi <= _lo: _hi = _lo + 1
+                        _integer = _feat in ("wbsteps_all_sum_w", "wb_all_sum_w", "wb_10_sum_w", "wb_30_sum_w", "wb_60_sum_w")
+                        if _integer:
+                            _lo, _hi = int(np.floor(_lo)), int(np.ceil(_hi))
+                        _current = min(_hi, max(_lo, float(_scenario_values.get(_feat, _base))))
+                        if _integer: _current = int(round(_current))
+                        _new = st.slider(
+                            FEATURE_DISPLAY_NAMES.get(_feat, _feat),
+                            min_value=_lo, max_value=_hi, value=_current,
+                            step=1 if _integer else 0.01,
+                            key=f"pathway_draft_{selected_pid}_{_feat}_{st.session_state.get('_pathway_reset_version',0)}")
+                        _draft_pathway_values[_feat] = float(_new)
+                        _cohort_vals = pd.to_numeric(patient_level_cohort[_feat], errors="coerce").dropna()
+                        if len(_cohort_vals) >= 5:
+                            _q05, _q95 = _cohort_vals.quantile([.05, .95]).tolist()
+                            st.caption(f"Recorded {_base:g} · Typical {_q05:.2f}–{_q95:.2f}")
+                if not _relevant_features:
+                    st.caption("This decision tree contains no measurement splits.")
+                _apply_tree = st.form_submit_button("Apply changes to decision tree", type="primary", use_container_width=True)
+            if _apply_tree:
+                _scenario_values.update(_draft_pathway_values)
+            _reset_tree = st.button("Reset all scenarios", key=f"pathway_reset_{selected_pid}", use_container_width=True)
+            if _reset_tree:
                 st.session_state["_pathway_scenario_values"] = patient_base_dict.copy()
                 st.session_state["_pathway_reset_version"] = st.session_state.get("_pathway_reset_version", 0) + 1
-                st.rerun()
-            for _feat in predictor.features:
-                _base = float(patient_base_dict[_feat])
-                _lo = min(float(df[_feat].min()), _base)
-                _hi = max(float(df[_feat].max()), _base)
-                if _feat == "age":
-                    _hi = max(_hi, _base + 20)
-                if _hi <= _lo:
-                    _hi = _lo + 1
-                _integer = _feat in ("age", "numrelapse2", "wbsteps_all_sum_w")
-                if _integer:
-                    _lo, _hi = int(np.floor(_lo)), int(np.ceil(_hi))
-                    _base = int(round(_base))
-                _label = FEATURE_DISPLAY_NAMES[_feat]
-                _step = 1 if _integer else 0.01
-                _key = f"pathway_scenario_{selected_pid}_{_feat}_{st.session_state.get('_pathway_reset_version',0)}"
-                _current = min(_hi, max(_lo, _scenario_values.get(_feat, _base)))
-                if _integer:
-                    _current = int(round(_current))
-                st.markdown(f"**{html.escape(_label)}** · recorded {_base:g}")
-                _new = st.slider(f"Test {_label}", min_value=_lo, max_value=_hi,
-                                 value=_current, step=_step, key=_key,
-                                 label_visibility="collapsed")
-                _scenario_values[_feat] = float(_new)
-                st.caption(f"Recorded {_base:g} → scenario {_new:g}")
-                # Empirical reference interval is descriptive, not a clinical normal range.
-                _cohort_feature_values = pd.to_numeric(patient_level_cohort[_feat], errors="coerce").dropna()
-                if len(_cohort_feature_values) >= 5:
-                    _q05, _q25, _q75, _q95 = [float(x) for x in _cohort_feature_values.quantile([.05, .25, .75, .95])]
-                    _outside = float(_new) < _q05 or float(_new) > _q95
-                    _changed_value = not np.isclose(float(_new), float(_base))
-                    if _outside:
-                        st.warning(f"⚠️ Unusual scenario value: outside the study cohort's 5th–95th percentile ({_q05:g}–{_q95:g}). Check plausibility; this is not a clinical safety threshold.", icon="⚠️")
-                    elif _changed_value:
-                        st.markdown('<div style="background:#eff6ff;border-left:4px solid #0284c7;padding:6px 9px;border-radius:5px;color:#075985;font-size:.8rem">● Hypothetical change within the observed cohort reference interval</div>', unsafe_allow_html=True)
-                    else:
-                        st.markdown('<div style="color:#15803d;font-size:.8rem">● Recorded measurement unchanged</div>', unsafe_allow_html=True)
-                st.divider()
+                _scenario_values = st.session_state["_pathway_scenario_values"]
+            _changed_count = sum(not np.isclose(float(_scenario_values.get(f, patient_base_dict[f])), patient_base_dict[f]) for f in predictor.features)
+            st.caption(f"{_changed_count} measurement(s) changed in the applied scenario.")
     adjusted_patient_dict = {f: float(_scenario_values.get(f, patient_base_dict[f])) for f in predictor.features}
     _hyp_score, _hyp_class = predictor.predict_custom(adjusted_patient_dict)
     _delta = (_hyp_score - _recorded_score) * 100
@@ -4632,11 +4785,12 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
     _hyp_path = _tree_model.decision_path(pd.DataFrame([adjusted_patient_dict])[predictor.features]).indices.tolist()
     _changed = _recorded_path != _hyp_path
     _class_label = lambda c: "Sustained progression" if c else "No sustained progression"
-    with _tree_col:
-        with st.container(height=650, border=True):
+    with _tree_left:
+        with st.container(border=True, height=750):
             st.markdown("##### Patient Decision Tree")
-            st.caption("Amber highlights the scenario route. Tree rules and thresholds remain unchanged.")
+            st.caption("Highlighted branches show the applied scenario. Tree rules and thresholds remain unchanged.")
             fig_surrogate_tree = build_plotly_decision_tree(_tree_model, rulexai_engine.feature_names, adjusted_patient_dict)
+            fig_surrogate_tree.update_layout(height=640, margin=dict(l=12, r=12, t=28, b=25))
             st.plotly_chart(fig_surrogate_tree, width="stretch", key="patient_rule_tree_live")
 
     # Compact comparison and fidelity panel; tree and scenario sliders above are unchanged.
@@ -4664,8 +4818,8 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
     _lengths = np.diff(_all_paths.indptr) - 1
     _avg_length = float(np.mean(_lengths)) if len(_lengths) else 0.0
 
-    st.markdown("### Decision Pathway · Scenario Comparison & Tree Reliability")
-    st.caption("Compare recorded and hypothetical classifications and assess how closely the simplified tree matches XGBoost.")
+    st.markdown("### What changed in the AI decision? · Scenario comparison and tree accuracy")
+    st.caption("Compare the patient's recorded and applied model classifications, see whether the decision-tree route changed, and check how often the simplified tree agrees with XGBoost across the study cohort. Agreement is in-sample, not clinical validation.")
     # Scoped styles: do not affect the tree, slider controls, or other dashboard tabs.
     st.markdown("""<style>
     .path-compact-card {background:#fff;border:1px solid #dbe4ed;border-radius:10px;padding:13px 15px;min-height:119px;}
@@ -4694,7 +4848,7 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
             "Decision tree route", "Changed" if _changed else "Unchanged",
             (f"{_recorded_rules} recorded rules → {_scenario_rules} scenario rules" if _changed
              else f"{_recorded_rules} rules followed in both"),
-            "#b45309" if _changed else "#15803d", "#d97706" if _changed else "#15803d",
+            "#1d4ed8" if _changed else "#15803d", "#2563eb" if _changed else "#15803d",
             "Whether the recorded and hypothetical inputs follow the same surrogate-tree nodes."),
             unsafe_allow_html=True)
     with _comparison_cols[1]:
@@ -4758,25 +4912,52 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
     visit_x = formatted_visit_dates
     _interrogation_header("Patient Cohort Evidence Comparison", "Compare the patient’s measurements with similar patients and examine subgroup model behaviour.")
     # One shared age/gender selection for all evidence panels.
-    patient_age_group = _age_group_10y(float(patient_records["age"].iloc[-1]))
+    patient_age_group = _age_group_10y(patient_records["age"].iloc[-1])
     patient_gender = str(patient_records["gender"].iloc[-1]).strip() if "gender" in patient_records.columns else "Unknown"
     default_age_idx = subgroup_age_options.index(patient_age_group) if patient_age_group in subgroup_age_options else 0
     default_gender_idx = subgroup_gender_options.index(patient_gender) if patient_gender in subgroup_gender_options else 0
+    # Start the domain dropdown at the domain containing this patient's
+    # globally highest-ranked (Rank 1) absolute SHAP feature.
+    _rank1_feature = _interrogation_options[0]
+    _rank1_domain = next(
+        (domain for domain, features in DMO_DOMAINS.items() if _rank1_feature in features),
+        "All",
+    )
+    if st.session_state.get("_evidence_domain_patient") != selected_pid:
+        st.session_state["evidence_dmo_domain"] = _rank1_domain
+        st.session_state["_evidence_domain_patient"] = selected_pid
     # Reset subgroup defaults when the selected patient changes, but preserve
     # deliberate filter changes while examining the same patient.
     if st.session_state.get("_evidence_filters_patient") != selected_pid:
         st.session_state["evidence_age_group"] = patient_age_group if patient_age_group in subgroup_age_options else subgroup_age_options[0]
         st.session_state["evidence_gender"] = patient_gender if patient_gender in subgroup_gender_options else subgroup_gender_options[0]
         st.session_state["_evidence_filters_patient"] = selected_pid
-    st.markdown("#### Select comparison group")
-    _age_filter, _gender_filter = st.columns(2, gap="small")
-    with _age_filter:
-        pct_age_group = st.selectbox("Age group", subgroup_age_options, index=default_age_idx, key="evidence_age_group")
-    with _gender_filter:
-        pct_gender = st.selectbox("Gender", subgroup_gender_options, index=default_gender_idx, key="evidence_gender")
+    st.markdown(f"**Selected patient:** MS-{selected_pid} · Age group **{patient_age_group}** · Gender **{patient_gender}**")
+    with st.form(f"cohort_filter_form_{selected_pid}", border=False):
+        _age_filter, _gender_filter, _domain_filter = st.columns([1, 1, 1], gap="small")
+        with _age_filter:
+            pct_age_group = st.selectbox("Subgroup · Age group", subgroup_age_options, index=default_age_idx, key="evidence_age_group")
+        with _gender_filter:
+            pct_gender = st.selectbox("Subgroup · Gender", subgroup_gender_options, index=default_gender_idx, key="evidence_gender")
+        with _domain_filter:
+            _evidence_domain = st.selectbox(
+                "DMO domain", ["All"] + list(DMO_DOMAINS), key="evidence_dmo_domain",
+                help="Filter model influence, patient/cohort ranks and radar profile together. All displays all 19 DMOs.")
+        st.form_submit_button("Update comparison")
     _evidence_cohort = _filter_subgroup(patient_level_cohort, pct_age_group, pct_gender)
     _evidence_label = _subgroup_label(pct_age_group, pct_gender)
-    st.caption(f"Comparison group: {_evidence_label} · n={_evidence_cohort['Local Participant'].nunique()} patients. One latest recorded visit per patient.")
+    _evidence_features = (predictor.features if _evidence_domain == "All"
+                          else [f for f in DMO_DOMAINS[_evidence_domain] if f in predictor.features])
+    # The patient/cohort measurement comparison must stay within the chosen
+    # domain; prefer the currently interrogated feature when it is in scope,
+    # otherwise show that domain's most influential feature for this patient.
+    _evidence_focus_feature = (
+        _selected_interrogation_feature if _selected_interrogation_feature in _evidence_features
+        else next((f for f in _interrogation_options if f in _evidence_features), _evidence_features[0])
+    )
+    _evidence_focus_label = FEATURE_DISPLAY_NAMES[_evidence_focus_feature]
+    st.caption(f"Comparison group: {_evidence_label} · n={_evidence_cohort['Local Participant'].nunique()} patients. "
+               f"DMO domain: {_evidence_domain} ({len(_evidence_features)}/19); ranks remain global.")
 
     with st.container(border=True):
         st.markdown("### Model Feature Importance and Patient Comparison")
@@ -4795,13 +4976,15 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
             with _imp_col:
                 st.markdown("#### Overall Risk Factor Importance")
                 _imp_df = pd.DataFrame({
-                    "Feature": [FEATURE_DISPLAY_NAMES[f] for f in predictor.features],
-                    "Average influence": _group_importance,
+                    "Feature": [FEATURE_DISPLAY_NAMES[f] for f in _evidence_features],
+                    "Average influence": [_group_importance[predictor.features.index(f)] for f in _evidence_features],
                 }).sort_values("Average influence")
                 _imp_fig = px.bar(_imp_df, x="Average influence", y="Feature", orientation="h",
                     labels={"Average influence": "Average model influence", "Feature": ""})
-                _imp_fig.update_traces(marker_color=["#0284c7" if f == _selected_interrogation_label else "#94a3b8" for f in _imp_df["Feature"]])
-                _imp_fig.update_layout(height=400, paper_bgcolor="white", plot_bgcolor="white",
+                _imp_fig.update_traces(
+                    marker_color=["#0284c7" if f == _evidence_focus_label else "#94a3b8" for f in _imp_df["Feature"]],
+                    width=0.42)
+                _imp_fig.update_layout(height=max(250, 46 * len(_evidence_features) + 90), paper_bgcolor="white", plot_bgcolor="white",
                     margin=dict(l=5,r=15,t=10,b=35), showlegend=False,
                     font=dict(family="Inter, Segoe UI, sans-serif", color="#17324d"))
                 st.plotly_chart(_imp_fig, width="stretch", config={"displayModeBar":False}, key="evidence_overall_importance")
@@ -4812,27 +4995,61 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                     "Feature": FEATURE_DISPLAY_NAMES[predictor.features[i]],
                     "Patient Rank": _patient_ranks[i],
                     "Cohort Rank": _group_ranks[i],
-                } for i in _patient_order])
-                # Keep all features visible; highlight only the selected row.
+                } for i in _patient_order if predictor.features[i] in _evidence_features])
+                # Display the selected domain, retaining global (19-feature) ranks.
                 _rank_df["Patient Rank"] = _rank_df["Patient Rank"].map(lambda n: f"Rank {n}")
                 _rank_df["Cohort Rank"] = _rank_df["Cohort Rank"].map(lambda n: f"Rank {n}")
                 _rank_styled = _rank_df.style.apply(
                     lambda row: ["background-color: #dbeafe; color: #17324d; font-weight: bold"] * len(row)
-                    if row["Feature"] == _selected_interrogation_label else [""] * len(row), axis=1
+                    if row["Feature"] == _evidence_focus_label else [""] * len(row), axis=1
                 )
                 st.dataframe(_rank_styled, hide_index=True, width="stretch",
                     column_config={"Feature": st.column_config.TextColumn("Feature", width="large"),
                                    "Patient Rank": st.column_config.TextColumn("Patient Rank"),
                                    "Cohort Rank": st.column_config.TextColumn("Cohort Rank")})
-                st.caption("All features are shown; only the selected feature is highlighted. Rank 1 means greatest absolute model influence; rankings do not indicate clinical risk direction.")
-                _focus_idx = predictor.features.index(_selected_interrogation_feature)
-                st.caption(f"Selected feature: **{_selected_interrogation_label}** — patient rank **{_patient_ranks[_focus_idx]}**, group rank **{_group_ranks[_focus_idx]}**. Rank 1 is most influential. Patient rank uses absolute patient SHAP; group rank uses average absolute SHAP.")
+                st.caption(
+                    "**How to interpret:** Patient Rank orders features by the size of their SHAP "
+                    "contribution for this patient. Cohort Rank orders features by their average "
+                    "absolute SHAP contribution across the selected comparison group. "
+                    "Rank 1 is the strongest model influence, not the highest clinical risk. "
+                    "Only the currently selected feature is highlighted."
+                )
+                _focus_idx = predictor.features.index(_evidence_focus_feature)
+                _patient_position = _patient_ranks[_focus_idx]
+                _cohort_position = _group_ranks[_focus_idx]
+                _rank_difference = _cohort_position - _patient_position
+                if _rank_difference > 0:
+                    _rank_explanation = (
+                        f"This feature is **{_rank_difference} rank(s) more influential for "
+                        "this patient** than its average position in the comparison group."
+                    )
+                elif _rank_difference < 0:
+                    _rank_explanation = (
+                        f"This feature is **{abs(_rank_difference)} rank(s) less influential "
+                        "for this patient** than in the comparison group."
+                    )
+                else:
+                    _rank_explanation = "This feature has **the same influence rank** for the patient and comparison group."
+                st.markdown(
+                    f"**Selected feature · {_evidence_focus_label}**  "
+                    f"Patient: **Rank {_patient_position} of {len(predictor.features)}** · "
+                    f"Comparison group: **Rank {_cohort_position} of {len(predictor.features)}**. "
+                    + _rank_explanation
+                )
+                st.caption(
+                    "A difference in ranks indicates different relative model influence; "
+                    "it does not indicate a causal relationship, a difference in measured "
+                    "clinical severity, or future progression risk."
+                )
+
         if len(_evidence_cohort) < 10:
             st.caption("Small comparison groups may produce unstable feature rankings; interpret with caution.")
 
     with st.container(border=True):
         st.markdown("### Patient Features Compared with the Cohort")
-        st.caption("Compare recorded measurements with the selected age and gender group. A higher measured value is not necessarily a better clinical outcome.")
+        st.caption(f"Showing {_evidence_domain} domain measurements for {_evidence_label} "
+                   f"(n={_evidence_cohort['Local Participant'].nunique()}). "
+                   "A higher measured value is not necessarily a better clinical outcome.")
         # Shared visit labels used by Mobility and EDSS charts
         visit_x = formatted_visit_dates
 
@@ -4840,14 +5057,7 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
         # UNIFIED MOBILITY PROFILE SECTION
         # =====================================================================
         # 1. Define available mobility features
-        mobility_features = [
-            "ws_30_p90_w",
-            "ws_30_avg_w",
-            "strlen_30_avg_w",
-            "cadence_all_avg_w",
-            "walkdur_all_sum_w",
-            "cadence_all_var_w",
-        ]
+        mobility_features = DMO_FEATURES.copy()
 
         # 2. Build display-name -> feature-name mapping
         try:
@@ -4881,7 +5091,7 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
         
 
             # All nine model inputs appear in the profile, including contextual variables.
-            radar_features = list(_interrogation_options)
+            radar_features = [f for f in _interrogation_options if f in _evidence_features]
             radar_labels = [FEATURE_DISPLAY_NAMES[f].replace(" (", "<br>(") for f in radar_features]
 
             percentile_cohort = _filter_subgroup(patient_level_cohort, pct_age_group, pct_gender)
@@ -4895,7 +5105,7 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
             # Independent of the trajectory selector: this card always compares
             # the patient's latest peak gait speed with the selected subgroup.
             # The patient measurement stays fixed; the median and difference change.
-            comparison_feat = _selected_interrogation_feature
+            comparison_feat = _evidence_focus_feature
             comparison_unit = ("years" if comparison_feat == "age" else
                                "m/s" if comparison_feat in ("ws_30_avg_w", "ws_30_p90_w") else
                                "steps/min" if comparison_feat == "cadence_all_avg_w" else
@@ -4914,7 +5124,7 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                 else np.nan
             )
 
-            st.markdown(f"##### Patient and Cohort Comparison · {_selected_interrogation_label}")
+            st.markdown(f"##### Patient and Cohort Comparison · {_evidence_focus_label}")
             st.caption("Patient value vs selected subgroup median")
             # Age is contextual: show absolute age and median, not a percentage difference.
             metric_cols = st.columns(2 if comparison_feat == "age" else 3, gap="small")
@@ -4924,7 +5134,7 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                 help="Latest recorded value of the selected feature.",
             )
             metric_cols[1].metric(
-                "Study Cohort Median",
+                "Selected Subgroup Median",
                 f"{comparison_fmt.format(subgroup_median)} {comparison_unit}" if np.isfinite(subgroup_median) else "N/A",
                 help="Median in the selected age/gender subgroup (one latest record per patient).",
             )
@@ -4955,8 +5165,8 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                 subgroup_median_percentiles.append(round(subgroup_pct, 1))
 
             fig_radar_pct = go.Figure()
-            if _selected_interrogation_feature in radar_features:
-                _focus_idx = radar_features.index(_selected_interrogation_feature)
+            if _evidence_focus_feature in radar_features:
+                _focus_idx = radar_features.index(_evidence_focus_feature)
                 _focus_theta = radar_labels[_focus_idx]
                 _focus_pct = patient_percentiles[_focus_idx]
                 _focus_sub_pct = subgroup_median_percentiles[_focus_idx]
@@ -4986,25 +5196,25 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                 fig_radar_pct.add_trace(go.Scatterpolar(
                     r=[0, 100], theta=[_focus_theta, _focus_theta],
                     mode="lines+markers", name="Selected feature (full axis)",
-                    line=dict(color="#d97706", width=6),
-                    marker=dict(size=[1, 1], color="#d97706", symbol="circle"),
-                    hovertemplate=f"<b>{_selected_interrogation_label}</b><br>Patient percentile: %{{r:.1f}}<extra></extra>",
+                    line=dict(color="#2563eb", width=6),
+                    marker=dict(size=[1, 1], color="#2563eb", symbol="circle"),
+                    hovertemplate=f"<b>{_evidence_focus_label}</b><br>Patient percentile: %{{r:.1f}}<extra></extra>",
                     showlegend=True,
                 ))
-                fig_radar_pct.add_annotation(text=f"Selected: {_selected_interrogation_label}",
+                fig_radar_pct.add_annotation(text=f"Selected: {_evidence_focus_label}",
                     x=0.5, y=1.10, xref="paper", yref="paper", showarrow=False,
                     font=dict(size=12, color="#a16207"), bgcolor="#fffbeb")
 
             profile_radar_col, profile_demo_col = st.columns([1.12, 1], gap="large")
             with profile_radar_col:
                 fig_radar_pct.update_layout(
-                    height=590,
+                    height=560 if len(radar_features) <= 6 else 630,
 
                     margin=dict(
-                        l=155,
-                        r=155,
-                        t=80,
-                        b=130
+                        l=105 if len(radar_features) <= 6 else 155,
+                        r=105 if len(radar_features) <= 6 else 155,
+                        t=85,
+                        b=105
                     ),
 
                     paper_bgcolor="rgba(255,255,255,0.92)",
@@ -5070,13 +5280,13 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                         st.session_state["_xai_click_epoch"] = st.session_state.get("_xai_click_epoch", 0) + 1
                         st.rerun()
                 st.caption(f"Click a blue patient marker to inspect its model-impact rank. "
-                           f"Selected: **Rank {_rank_by_feature[_selected_interrogation_feature]+1} · {_selected_interrogation_label}**. "
+                           f"Selected: **Rank {_rank_by_feature[_evidence_focus_feature]+1} · {_evidence_focus_label}**. "
                            "Percentiles indicate relative measured values, not risk-factor importance.")
                 if comparison_feat != "age" and np.isfinite(subgroup_difference):
                     _relative = "below" if subgroup_difference < 0 else "above" if subgroup_difference > 0 else "equal to"
                     st.markdown(
                         f'<div class="xai-insight"><strong>Peer-group interpretation:</strong> '
-                        f'{html.escape(_selected_interrogation_label)} is <strong>{abs(subgroup_difference):.1f}% {_relative}</strong> '
+                        f'{html.escape(_evidence_focus_label)} is <strong>{abs(subgroup_difference):.1f}% {_relative}</strong> '
                         f'the median for <strong>{html.escape(pct_effective_label)}</strong>. '
                         'This describes a cohort comparison, not a causal explanation or a diagnosis.</div>',
                         unsafe_allow_html=True,
@@ -5087,6 +5297,8 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                 # COHORT DEMOGRAPHICS — BESIDE THE PERCENTILE RADAR
                 # =====================================================================
                 st.markdown("##### Cohort Demographics by Age Group and Gender")
+                st.markdown(f"**Patient MS-{selected_pid}: {patient_age_group} · {patient_gender}**  |  "
+                            f"**Comparison: {_evidence_label}**")
                 st.caption(
                     "Unique eligible participants grouped from their latest recorded visit. "
                     "Age bands are fixed 10-year intervals; each participant is counted once."
@@ -5107,7 +5319,7 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                 # Female and Male retain distinct base colours; patient and comparison
                 # subgroup receive additional emphasis and explicit annotations.
                 fig_demo = go.Figure()
-                selected_patient_age_group = _age_group_10y(age_val)
+                selected_patient_age_group = patient_age_group
                 selected_gender = str(gender_val).strip()
                 bar_width = 0.32
                 gender_offsets = {
@@ -5151,7 +5363,7 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                         marker=dict(color=bar_colors, line=dict(color=border_colors, width=border_widths)),
                         text=[str(int(v)) for v in gender_counts.values],
                         textposition="outside",
-                        textfont=dict(size=11, color="#334155"),
+                        textfont=dict(size=12, color="#17324d", family="Arial Black"),
                         cliponaxis=False,
                         customdata=age_order,
                         hovertemplate=(
@@ -5168,22 +5380,22 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                     fig_demo.add_vline(x=sx, line_width=2, line_dash="dash", line_color="#0284c7")
                     fig_demo.add_annotation(
                         x=sx, y=sy, text=f"<b>Selected subgroup</b><br>{sa} · {sg}",
-                        showarrow=True, arrowhead=2, ax=-75, ay=-64,
+                        showarrow=True, arrowhead=2, ax=-45, ay=-90,
                         bgcolor="#eff6ff", bordercolor="#0284c7", borderwidth=1,
                         font=dict(size=11, color="#075985"),
                     )
                 if patient_pos is not None:
                     px, py, pa, pg = patient_pos
                     fig_demo.add_annotation(
-                        x=px, y=py, text=f"<b>Selected patient</b><br>{pa} · {pg}",
-                        showarrow=True, arrowhead=2, ax=75, ay=-95 if subgroup_pos == patient_pos else -64,
+                        x=px, y=py, text=f"<b>Patient's group · MS-{selected_pid}</b><br>{pa} · {pg}",
+                        showarrow=True, arrowhead=2, ax=80, ay=-145 if subgroup_pos == patient_pos else -95,
                         bgcolor="#fff1f2", bordercolor="#dc2626", borderwidth=1,
                         font=dict(size=11, color="#991b1b"),
                     )
 
                 fig_demo.update_layout(
                     barmode="group",
-                    height=475,
+                    height=515,
                     xaxis=dict(
                         title="Age group (years)", tickmode="array",
                         tickvals=list(range(len(age_order))), ticktext=age_order,
@@ -5194,11 +5406,14 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
                                gridcolor="#e2e8f0"),
                     legend=dict(title="Gender", orientation="h", yanchor="bottom", y=1.02,
                                 xanchor="right", x=1),
-                    margin=dict(l=65, r=35, t=120, b=65),
+                    margin=dict(l=65, r=35, t=170, b=65),
                     plot_bgcolor="white", paper_bgcolor="white",
                     bargap=0.24, bargroupgap=0.12,
                     font=dict(color="#334155"),
                 )
+                st.markdown("**Chart guide:** <span style='color:#dc2626'>■</span> Patient's age/gender group · "
+                            "<span style='color:#0284c7'>■</span> Selected comparison group · "
+                            "numbers above bars = participant counts", unsafe_allow_html=True)
                 st.plotly_chart(fig_demo, width="stretch", config={"displayModeBar": False}, key="plot_line_1708")
                 st.caption(
                     f"Displayed cohort: n={demo['Local Participant'].nunique()} unique participants with known age and gender. "
@@ -5212,3 +5427,67 @@ if st.session_state["xai_active_page"] == "Patient Cohort Evidence Comparison":
 
 
 
+
+
+# =====================================================================
+# CONSISTENT TYPOGRAPHY ACROSS ALL DASHBOARD TABS
+# Presentation-only overrides; no model, data, plots, or interactions changed.
+# =====================================================================
+st.markdown("""
+<style>
+/* Shared font family throughout the main dashboard, including controls. */
+[data-testid="stMain"],
+[data-testid="stMain"] :is(p,span,label,button,input,textarea,select,table,th,td,div),
+[data-testid="stMain"] .stMarkdown,
+[data-testid="stMain"] [data-testid="stTabs"] [role="tab"] {
+    font-family: Inter, 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif !important;
+}
+/* The four requested heading levels, regardless of Streamlit Markdown nesting. */
+[data-testid="stMain"] :is(h1,.stMarkdown h1) {
+    font-size: 1.55rem !important; font-weight: 720 !important;
+    line-height: 1.25 !important;
+}
+[data-testid="stMain"] :is(h2,.stMarkdown h2) {
+    font-size: 1.32rem !important; font-weight: 700 !important;
+    line-height: 1.3 !important;
+}
+[data-testid="stMain"] :is(h3,.stMarkdown h3) {
+    font-size: 1.12rem !important; font-weight: 680 !important;
+    line-height: 1.35 !important;
+}
+[data-testid="stMain"] :is(h4,h5,.stMarkdown h4,.stMarkdown h5) {
+    font-size: .99rem !important; font-weight: 660 !important;
+    line-height: 1.4 !important;
+}
+/* Custom HTML section headings used across the three tabs. */
+[data-testid="stMain"] .clinical-title-text {
+    font-size: 1.12rem !important; font-weight: 680 !important;
+    line-height: 1.35 !important;
+}
+[data-testid="stMain"] :is(.report-title,.modal-title) {
+    font-size: 1.32rem !important; font-weight: 700 !important;
+    line-height: 1.3 !important;
+}
+[data-testid="stMain"] :is(.critical-title,.cue-card-title,.path-section-title) {
+    font-size: .99rem !important; font-weight: 660 !important;
+    line-height: 1.4 !important;
+}
+/* Consistent body copy, form labels, and supporting captions. */
+[data-testid="stMain"] .stMarkdown p,
+[data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+[data-testid="stMain"] [data-testid="stTabs"] [role="tab"] {
+    font-size: .89rem !important;
+    line-height: 1.5 !important;
+}
+[data-testid="stMain"] [data-testid="stCaptionContainer"],
+[data-testid="stMain"] [data-testid="stCaptionContainer"] p,
+[data-testid="stMain"] .xai-section-caption {
+    font-size: .82rem !important;
+    line-height: 1.5 !important;
+}
+/* Plotly text keeps its existing chart-specific sizes but uses the same family. */
+[data-testid="stMain"] .js-plotly-plot svg text {
+    font-family: Inter, 'Segoe UI', sans-serif !important;
+}
+</style>
+""", unsafe_allow_html=True)
