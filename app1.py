@@ -828,7 +828,10 @@ def get_classifier(_df):
 
 predictor = get_classifier(df)
 all_features = predictor.features
-interpretable_feature_names = [FEATURE_DISPLAY_NAMES[f] for f in all_features]
+interpretable_feature_names = [
+    FEATURE_DISPLAY_NAMES.get(f, f)
+    for f in all_features
+]
 
 # =====================================================================
 # PATIENT-LEVEL SUBGROUP ANALYSIS HELPERS
