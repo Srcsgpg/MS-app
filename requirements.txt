@@ -8,9 +8,14 @@ xgboost==2.1.4
 imbalanced-learn==0.12.4
 shap==0.46.0
 alibi==0.9.6
+spacy==3.7.5
+thinc==8.2.5
+blis==0.7.11
+numba==0.60.0
+llvmlite==0.43.0
 lime==0.2.0.1
-matplotlib
-plotly
+matplotlib==3.9.2
+plotly==5.24.1
 reportlab
 openai
 pyarrow==17.0.0
