@@ -27,7 +27,30 @@ from reportlab.lib.styles import getSampleStyleSheet
 
 import json as _json
 import html as _html
+import sys
+from importlib.metadata import version
 
+st.write("Python:", sys.version)
+
+for package in [
+    "numpy",
+    "alibi",
+    "spacy",
+    "thinc",
+    "blis",
+    "pandas",
+    "scipy"
+]:
+    try:
+        st.write(package, version(package))
+    except Exception as e:
+        st.write(package, str(e))
+
+try:
+    from alibi.explainers import AnchorTabular
+    st.success("Alibi AnchorTabular imported successfully.")
+except Exception as e:
+    st.error(f"Alibi import failed: {e}")
 # Dynamic XAI Imports
 import shap
 from lime.lime_tabular import LimeTabularExplainer
