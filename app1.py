@@ -553,7 +553,7 @@ def calc_progression(group_df, min_progression_points=2):
     return 0
 
 @st.cache_data
-def load_empirical_ms_dataset():
+def load_empirical_ms_dataset(dataset_signature):
     """Load observed MS data; use edfscr1l as EDSS without imputing outcomes."""
     from pathlib import Path
 
@@ -661,7 +661,18 @@ def load_empirical_ms_dataset():
     return df, (f"Loaded {target_path.name}: {df['Local Participant'].nunique()} participants "
                 f"with ≥3 observed EDSS visits ({len(df)} records). EDSS source: edfscr1l.")
 
-df, data_status_msg = load_empirical_ms_dataset()
+# Include the source CSV content in the data-cache key, including on Streamlit Cloud.
+from pathlib import Path as _DatasetPath
+import hashlib as _dataset_hashlib
+_dataset_dir = _DatasetPath(__file__).resolve().parent
+_dataset_candidates = [_dataset_dir / name for name in (
+    "MS_dataset.csv", "MS_dataset(20261120-221739).csv",
+    "MS_dataset(20261120-135648).csv", "MSFinal.csv")]
+_dataset_candidates += [_DatasetPath(r"D:\MS DATA\MS_dataset.csv"),
+                        _DatasetPath(r"D:\MS DATA\MS_dataset(20261120-135648).csv")]
+_dataset_source = next((p for p in _dataset_candidates if p.is_file()), None)
+_dataset_signature = (str(_dataset_source), _dataset_hashlib.sha256(_dataset_source.read_bytes()).hexdigest()) if _dataset_source else ("missing", "")
+df, data_status_msg = load_empirical_ms_dataset(_dataset_signature)
 
 VISIT_DATE_MAPPING = {
     't1': '12 Mar 2020', 't2': '16 Sep 2020', 't3': '20 Feb 2021',
@@ -781,8 +792,13 @@ class MSClassifierEngine:
 
     def predict_patient(self, patient_df):
         if patient_df.empty:
-            return 0.35, 88.0, 0, self.metrics
-        X_p = patient_df[self.features].iloc[[-1]]
+            st.error("No patient records available for prediction.")
+            st.stop()
+        missing_features = [f for f in self.features if f not in patient_df.columns]
+        if missing_features:
+            st.error(f"Patient records are missing required model features: {missing_features}")
+            st.stop()
+        X_p = patient_df.loc[:, self.features].iloc[[-1]]
         X_p_scaled = self.scaler.transform(X_p)
         prob_prog = float(self.model.predict_proba(X_p_scaled)[0, 1])
         pred_class = int(prob_prog >= self.best_threshold)
@@ -820,18 +836,33 @@ class MSClassifierEngine:
         )
         return exp.as_list()
 
+# Validate the complete feature contract before training or predicting.
+expected_features = tuple(f for group in DMO_DOMAINS.values() for f in group)
+if len(set(expected_features)) != len(expected_features) or set(expected_features) != set(FEATURE_DISPLAY_NAMES):
+    st.error("Inconsistent model feature configuration. Check DMO_DOMAINS and FEATURE_DISPLAY_NAMES.")
+    st.stop()
+missing_training_features = [f for f in expected_features if f not in df.columns]
+if missing_training_features:
+    st.error(f"Dataset is missing required model features: {missing_training_features}")
+    st.stop()
+
 @st.cache_resource
-def get_classifier(_df):
+def get_classifier(data, feature_signature, cache_revision):
     engine = MSClassifierEngine()
-    engine.train(_df)
+    if tuple(engine.features) != feature_signature:
+        raise ValueError("Classifier feature configuration does not match the dashboard.")
+    engine.train(data)
     return engine
 
-predictor = get_classifier(df)
+predictor = get_classifier(df, expected_features, "feature-contract-v2")
+if tuple(predictor.features) != expected_features or tuple(getattr(predictor.scaler, "feature_names_in_", expected_features)) != expected_features:
+    get_classifier.clear()
+    predictor = get_classifier(df, expected_features, "feature-contract-v2")
+if tuple(predictor.features) != expected_features or tuple(getattr(predictor.scaler, "feature_names_in_", expected_features)) != expected_features:
+    st.error("The trained classifier and dataset feature order do not match.")
+    st.stop()
 all_features = predictor.features
-interpretable_feature_names = [
-    FEATURE_DISPLAY_NAMES.get(f, f)
-    for f in all_features
-]
+interpretable_feature_names = [FEATURE_DISPLAY_NAMES[f] for f in all_features]
 
 # =====================================================================
 # PATIENT-LEVEL SUBGROUP ANALYSIS HELPERS
