@@ -4781,6 +4781,16 @@ function ready(){if(!gd||!gd.on||!gd._fullLayout){setTimeout(ready,100);return;}
 
         @st.cache_data(show_spinner=False)
         def _actual_anchor(background, instance, model_signature, threshold, target_precision, _engine):
+            import sys
+            from importlib.metadata import version, PackageNotFoundError
+            print("ANCHORS DIAGNOSTIC V3", flush=True)
+            print(f"Python: {sys.version} | executable: {sys.executable}", flush=True)
+            print(f"NumPy runtime: {np.__version__} | path: {np.__file__}", flush=True)
+            for package in ("numpy", "alibi", "spacy", "thinc", "blis", "shap", "pandas", "scipy"):
+                try:
+                    print(f"{package}: {version(package)}", flush=True)
+                except PackageNotFoundError:
+                    print(f"{package}: not installed", flush=True)
             from alibi.explainers import AnchorTabular
             names = [FEATURE_DISPLAY_NAMES[f] for f in _engine.features]
             gender_index = _engine.features.index("gender_encoded")
@@ -4865,9 +4875,10 @@ function ready(){if(!gd||!gd.on||!gd._fullLayout){setTimeout(ready,100);return;}
                 st.caption("NumPy / Thinc binary incompatibility. Rebuild the deployment environment using compatible wheels.")
             elif isinstance(exc, ImportError):
                 st.caption("An Anchors dependency could not be imported.")
-            with st.expander("Anchors environment diagnostics"):
+            print(f"ANCHORS DIAGNOSTIC V3 failure: {type(exc).__name__}: {exc}", flush=True)
+            with st.expander("Anchors environment diagnostics · V3", expanded=True):
                 st.text(f"Python: {sys.version}\nExecutable: {sys.executable}\nNumPy runtime: {np.__version__}\nNumPy path: {np.__file__}")
-                for package in ("numpy", "alibi", "spacy", "thinc", "blis", "pandas", "scipy"):
+                for package in ("numpy", "alibi", "spacy", "thinc", "blis", "shap", "pandas", "scipy"):
                     try:
                         st.text(f"{package}: {version(package)}")
                     except PackageNotFoundError:
