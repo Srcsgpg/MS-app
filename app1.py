@@ -27,30 +27,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 
 import json as _json
 import html as _html
-import sys
-from importlib.metadata import version
 
-st.write("Python:", sys.version)
-
-for package in [
-    "numpy",
-    "alibi",
-    "spacy",
-    "thinc",
-    "blis",
-    "pandas",
-    "scipy"
-]:
-    try:
-        st.write(package, version(package))
-    except Exception as e:
-        st.write(package, str(e))
-
-try:
-    from alibi.explainers import AnchorTabular
-    st.success("Alibi AnchorTabular imported successfully.")
-except Exception as e:
-    st.error(f"Alibi import failed: {e}")
 # Dynamic XAI Imports
 import shap
 from lime.lime_tabular import LimeTabularExplainer
@@ -4833,20 +4810,69 @@ function ready(){if(!gd||!gd.on||!gd._fullLayout){setTimeout(ready,100);return;}
                 _rule_html = ' <span style="color:#64748b;font-weight:700">AND</span> '.join(f'<span style="display:inline-block;background:#edf4f8;border:1px solid #cbdde7;border-radius:6px;padding:7px 10px;margin:3px;color:#17324d">{html.escape(str(r))}</span>' for r in _rules)
                 st.markdown(f'<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;line-height:1.6;overflow-wrap:anywhere"><b>IF</b> {_rule_html}</div>', unsafe_allow_html=True)
                 st.markdown(f'<div style="font-size:18px;font-weight:750;line-height:1.5;padding:8px 0;color:{_anchor_color}">THEN XGBoost predicts: {_anchor_label}</div>', unsafe_allow_html=True)
+                # Translate Alibi's displayed conditions without changing the rule itself.
+                _anchor_names = {
+                    "P90 speed >10 s": "90th-percentile walking speed in bouts longer than 10 seconds",
+                    "P90 speed >30 s": "90th-percentile walking speed in bouts longer than 30 seconds",
+                    "Cadence all bouts": "Average cadence across all walking bouts",
+                    "Cadence >30 s": "Average cadence in bouts longer than 30 seconds",
+                    "P90 cadence >30 s": "90th-percentile cadence in bouts longer than 30 seconds",
+                    "Walking speed >30 s": "Average walking speed in bouts longer than 30 seconds",
+                    "Walking speed 10–30 s": "Average walking speed in bouts lasting 10–30 seconds",
+                }
+                _anchor_units = {f: "m/s" for f in predictor.features if f.startswith("ws_") and f != "ws_30_var_w"}
+                _anchor_units.update({f: "steps/min" for f in predictor.features if f.startswith("cadence_")})
+                _anchor_units.update({f: "m" for f in predictor.features if f.startswith("strlen_")})
+                _anchor_units.update({"age": "years", "walkdur_all_sum_w": "s", "wbdur_all_p90_w": "s", "strdur_30_avg_w": "s", "wbsteps_all_sum_w": "steps"})
+                _anchor_ops = {">": "above", "<": "below", ">=": "at least", "<=": "at most", "≥": "at least", "≤": "at most", "=": "equal to", "==": "equal to"}
+                def _anchor_plain(rule):
+                    rule = str(rule).strip()
+                    for raw, name in sorted(FEATURE_DISPLAY_NAMES.items(), key=lambda item: -len(item[1])):
+                        if name not in rule:
+                            continue
+                        before, after = rule.split(name, 1)
+                        label = _anchor_names.get(name, name)
+                        unit = _anchor_units.get(raw, "")
+                        num = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+                        right = re.fullmatch(r"\s*(>=|<=|==|[><=≥≤])\s*(" + num + r")\s*", after)
+                        left = re.fullmatch(r"\s*(" + num + r")\s*(>=|<=|[><≥≤])\s*", before)
+                        reverse = {"<": ">", "<=": ">=", "≤": "≥", ">": "<", ">=": "<=", "≥": "≤"}
+                        def phrase(op, value):
+                            return f"{_anchor_ops[op]} {value}{(' ' + unit) if unit else ''}"
+                        if right and (not before.strip() or left):
+                            parts = ([phrase(reverse[left[2]], left[1])] if left else []) + [phrase(right[1], right[2])]
+                            return f"{label} is " + " and ".join(parts)
+                        if left and not after.strip():
+                            return f"{label} is " + phrase(reverse[left[2]], left[1])
+                        break
+                    return rule
+                _plain_conditions = "; and ".join(_anchor_plain(r) for r in _rules)
+                st.caption(f"In plain language: {_plain_conditions}. When all these conditions hold, XGBoost tends to retain the {_anchor_label} classification.")
             _ap, _ac = st.columns(2)
-            _ap.metric("Estimated anchor precision", f"{_precision:.1%}")
-            _ac.metric("Estimated coverage", f"{_coverage:.1%}")
+            _ap.metric("Anchor precision", f"{_precision:.1%}")
+            _ac.metric("Anchor coverage", f"{_coverage:.1%}")
             _ap.progress(float(np.clip(_precision,0,1)))
             _ac.progress(float(np.clip(_coverage,0,1)))
-            st.caption("Perturbation-based model agreement, not clinical accuracy or causal evidence.")
-        except ImportError as exc:
-           import sys
-           st.error(f"Alibi import failed: {exc}")
-           st.code(sys.executable)
-           st.exception(exc)
+            _condition_text = "satisfying all rule conditions" if _rules else "without imposing any rule conditions"
+            _ap.caption(f"Approximately {_precision * 100:.1f} out of 100 sampled instances {_condition_text} receive the same {_anchor_label} prediction from XGBoost.")
+            _ac.caption(f"Approximately {_coverage:.1%} of instances under the explainer's reference distribution satisfy all rule conditions." if _rules else "Coverage of the unrestricted reference distribution; no rule conditions were returned.")
+            st.caption("These estimates describe model behaviour, not clinical accuracy or causal evidence.")
         except Exception as exc:
-           st.error(f"Anchors calculation failed: {exc}")
-           st.exception(exc)
+            import sys
+            from importlib.metadata import version, PackageNotFoundError
+            st.warning("Anchors is temporarily unavailable. No rule, precision or coverage has been generated. Other explanations remain available.")
+            if "numpy.dtype size changed" in str(exc):
+                st.caption("NumPy / Thinc binary incompatibility. Rebuild the deployment environment using compatible wheels.")
+            elif isinstance(exc, ImportError):
+                st.caption("An Anchors dependency could not be imported.")
+            with st.expander("Anchors environment diagnostics"):
+                st.text(f"Python: {sys.version}\nExecutable: {sys.executable}\nNumPy runtime: {np.__version__}\nNumPy path: {np.__file__}")
+                for package in ("numpy", "alibi", "spacy", "thinc", "blis", "pandas", "scipy"):
+                    try:
+                        st.text(f"{package}: {version(package)}")
+                    except PackageNotFoundError:
+                        st.text(f"{package}: not installed")
+                st.text(f"{type(exc).__name__}: {exc}")
 
 # INTERROGATION — measured evidence directly underneath the selected attribution.
 if st.session_state["xai_active_page"] == "Patient & Cohort Comparison":
