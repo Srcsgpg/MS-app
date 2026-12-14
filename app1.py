@@ -28,6 +28,19 @@ from reportlab.lib.styles import getSampleStyleSheet
 import json as _json
 import html as _html
 
+def _safe_dataframe(data, hide_index=False, use_container_width=True):
+    """Keep tables available when the installed Arrow binary is incompatible."""
+    try:
+        import pyarrow
+        st.dataframe(data, hide_index=hide_index, use_container_width=use_container_width)
+    except (ImportError, ModuleNotFoundError, ValueError) as exc:
+        frame = data if isinstance(data, pd.DataFrame) else data.data
+        st.markdown('<div style="overflow-x:auto;max-width:100%">' +
+                    frame.to_html(index=not hide_index, escape=True, border=0,
+                                  classes="clinical-fallback-table") + '</div>',
+                    unsafe_allow_html=True)
+
+
 # Dynamic XAI Imports
 import shap
 from lime.lime_tabular import LimeTabularExplainer
@@ -156,6 +169,71 @@ DMO_ALIASES = {
     "strdur_30_avg_w": ["strdur_30_avg_w", "stridedur_30_avg_w"],
     "ws_30_var_w": ["ws_30_var_w", "ws_30_cv_w", "ws_30_std_w"],
 }
+
+def _plain_ai_contribution(value, all_values):
+    if not np.isfinite(value):
+        return "Unavailable", "Unavailable"
+    total = np.nansum(np.abs(np.asarray(all_values, dtype=float)))
+    share = 100 * abs(value) / total if total > 0 else 0.0
+    direction = "Supports progression" if value > 1e-10 else "Supports no progression" if value < -1e-10 else "No meaningful influence"
+    return f"{share:.1f}% of total influence", direction
+
+
+def _unusual_points(history, reference):
+    """Descriptive Tukey fences; no clinical abnormality threshold implied."""
+    ref = pd.to_numeric(pd.Series(reference), errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+    if len(ref) < 10:
+        return []
+    q1, q3 = ref.quantile([.25, .75]); spread = q3 - q1
+    if spread <= 0:
+        return []
+    low, high = q1 - 1.5*spread, q3 + 1.5*spread
+    return [(i, float(v), "Unusual high" if v > high else "Unusual low",
+             max(v-high, low-v)/spread) for i,v in enumerate(history)
+            if np.isfinite(v) and (v > high or v < low)]
+
+
+def _annotate_unusual(fig, candidates):
+    # Only the strongest unusual observation gets a persistent label.
+    if candidates:
+        score, x, y, label = max(candidates, key=lambda item: item[0])
+        fig.add_annotation(x=x, y=y, text=label, showarrow=True, arrowhead=2,
+                           ax=0, ay=-35, bgcolor="white", bordercolor="#b45309",
+                           borderpad=4, font=dict(size=11, color="#92400e"))
+
+
+def _mobility_radial(reference, patient, features, key):
+    from scipy.stats import spearmanr
+    domains = [d for d in DMO_DOMAINS if d != 'Demographics']
+    selected = st.selectbox('Radial chart detail', ['All mobility domains'] + domains, key=key+'_domain')
+    groups = {d: [f for f in features if FEATURE_DOMAIN[f]==d] for d in domains} if selected == 'All mobility domains' else {FEATURE_DISPLAY_NAMES[f]:[f] for f in features if FEATURE_DOMAIN[f]==selected}
+    labels, values, tips = [], [], []
+    for label, fs in groups.items():
+        ranks, detail = [], []
+        for f in fs:
+            col = '_observed_'+f
+            v = patient.get(col, np.nan)
+            r = pd.to_numeric(reference[col],errors='coerce').replace([np.inf,-np.inf],np.nan).dropna()
+            if not np.isfinite(v) or len(r)<5: continue
+            rank = 100*((r<v).sum()+.5*(r==v).sum())/len(r)
+            pairs = reference[[col,'EDSS score']].replace([np.inf,-np.inf],np.nan).dropna()
+            rho = spearmanr(pairs[col],pairs['EDSS score']).statistic if len(pairs)>=3 and pairs[col].nunique()>1 and pairs['EDSS score'].nunique()>1 else np.nan
+            ranks.append(rank)
+            detail.append(f'{FEATURE_DISPLAY_NAMES[f]}: {v:.3g} · percentile {rank:.0f} · n={len(r)} · EDSS ρ={rho:+.2f}' if np.isfinite(rho) else f'{FEATURE_DISPLAY_NAMES[f]}: {v:.3g} · percentile {rank:.0f} · n={len(r)} · EDSS association unavailable')
+        labels.append(label); values.append(float(np.median(ranks)) if ranks else None)
+        tips.append('<br>'.join(detail) if detail else 'Insufficient observed measurements')
+    if not any(v is not None for v in values):
+        st.info('Insufficient observed measurements for this subgroup.'); return
+    close=lambda x: list(x)+[x[0]]
+    fig=go.Figure()
+    for v,name in [(25,'25th percentile'),(75,'75th percentile'),(50,'Median reference')]:
+        fig.add_trace(go.Scatterpolar(r=[v]*(len(labels)+1),theta=close(labels),mode='lines',name=name,line=dict(color='#94a3b8',dash='dot' if v==50 else 'solid'),hoverinfo='skip'))
+    fig.add_trace(go.Scatterpolar(r=close(values),theta=close(labels),mode='lines+markers',name='Patient',line=dict(color='#087e8b',width=3),marker=dict(size=9),text=close(tips),hovertemplate='%{theta}<br>Percentile summary: %{r:.1f}<br>%{text}<extra></extra>',connectgaps=False))
+    fig.update_layout(template='plotly_white',height=390,margin=dict(l=65,r=65,t=35,b=65),polar=dict(radialaxis=dict(range=[0,100],ticksuffix='%')),legend=dict(orientation='h',y=-.18))
+    st.plotly_chart(fig,use_container_width=True,key=key,config={'displaylogo':False})
+    j=max((i for i,v in enumerate(values) if v is not None),key=lambda i:abs(values[i]-50))
+    st.markdown(f'**Largest departure from median:** {labels[j]} · {values[j]:.0f}%')
+    st.caption('Domain spokes are medians of available individual feature percentiles, not clinical severity scores. Reference rings are percentile guides, not domain-level quartiles. Hover for measurements, peer counts and EDSS associations. Higher is not necessarily better or worse.')
 
 def _domain_features(domain):
     return [f for f in FEATURE_DISPLAY_NAMES if domain == "All domains" or FEATURE_DOMAIN[f] == domain]
@@ -534,7 +612,7 @@ def calc_progression(group_df, min_progression_points=2):
     if len(valid_edss_df) < 3:
         return np.nan  # Mark ineligible patients as NaN
     
-    group_df = valid_edss_df.sort_values('timepoints')
+    group_df = valid_edss_df.assign(_v=pd.to_numeric(valid_edss_df.timepoints.str[1:],errors='coerce')).sort_values('_v')
     edss_scores = group_df['EDSS score'].values
     
     baseline_edss = edss_scores[0]
@@ -545,7 +623,7 @@ def calc_progression(group_df, min_progression_points=2):
             if i + min_progression_points - 1 < len(edss_scores):
                 sustained = True
                 for k in range(1, min_progression_points):
-                    if (edss_scores[i+k] - baseline_edss) < required_inc:
+                    if (edss_scores[i+k] - baseline_edss) < required_inc or group_df['_v'].iloc[i+k] != group_df['_v'].iloc[i]+k:
                         sustained = False
                         break
                 if sustained:
@@ -711,64 +789,77 @@ class MSClassifierEngine:
         self.X_scaled_bg = None
 
     def train(self, data):
-        patient_prog = data.groupby('Local Participant').apply(calc_progression).reset_index()
-        patient_prog.columns = ['Local Participant', 'Progression_Target']
-
-        patient_prog = patient_prog.dropna(subset=['Progression_Target'])
-        patient_prog['Progression_Target'] = patient_prog['Progression_Target'].astype(int)
-
-        latest_snapshots = data.sort_values('timepoints').groupby('Local Participant').last().reset_index()
-        df_train = pd.merge(latest_snapshots, patient_prog, on='Local Participant')
-      
-        X = df_train[self.features]
-        y = df_train['Progression_Target']
-
-        X_scaled = self.scaler.fit_transform(X)
+        from sklearn.model_selection import train_test_split, StratifiedKFold, RandomizedSearchCV, cross_val_predict
+        from sklearn.pipeline import Pipeline
+        from sklearn.impute import SimpleImputer
+        from sklearn.metrics import make_scorer
+        rows = []
+        for pid, group in data.groupby('Local Participant'):
+            g = group.assign(_v=pd.to_numeric(group.timepoints.str[1:], errors='coerce')).sort_values('_v')
+            g = g.dropna(subset=['EDSS score']).reset_index(drop=True)
+            if len(g) < 3 or g.loc[0,'EDSS score'] < 3: continue
+            threshold = g.loc[0,'EDSS score'] + min_increase_for_progression(g.loc[0,'EDSS score'])
+            scores = g['EDSS score'].to_numpy(); visits = g['_v'].to_numpy()
+            onset = next((i for i in range(1,len(g)-1) if scores[i]>=threshold and scores[i+1]>=threshold and visits[i+1]==visits[i]+1), None)
+            if onset is not None:
+                if visits[onset-1] != visits[onset]-1: continue
+                idx, target = onset-1, 1
+            else:
+                idx = next((i for i in range(len(g)-2) if visits[i+1]==visits[i]+1 and visits[i+2]==visits[i]+2 and scores[i+2]<threshold), None)
+                if idx is None: continue
+                target = 0
+            row = g.iloc[idx]
+            record = {f: row['_observed_'+f] for f in self.features}
+            if not bool(row.get('_baseline_gender_observed',False)): record['gender_encoded'] = np.nan
+            record.update({'Local Participant':pid,'timepoints':row.timepoints,'Progression_Target':target})
+            rows.append(record)
+        df_train = pd.DataFrame(rows)
+        if df_train.empty or df_train.Progression_Target.value_counts().min()<4 or df_train.Progression_Target.nunique()!=2:
+            st.error('Insufficient eligible participants in both classes for stratified training and evaluation.'); st.stop()
+        X = df_train[self.features].replace([np.inf,-np.inf],np.nan)
+        y = df_train.Progression_Target
+        Xtr,Xte,ytr,yte = train_test_split(X,y,test_size=.25,stratify=y,random_state=42)
+        folds = min(5,int(ytr.value_counts().min()))
+        cv = StratifiedKFold(n_splits=folds,shuffle=True,random_state=42)
+        # Jointly tune ranking quality and the operating threshold on training folds only.
+        from sklearn.metrics import average_precision_score
+        from sklearn.model_selection import ParameterSampler
+        ratio = float((ytr==0).sum()/(ytr==1).sum())
+        pipe = Pipeline([('impute',SimpleImputer(strategy='median',keep_empty_features=True)),('scale',MinMaxScaler()),('model',XGBClassifier(random_state=42,eval_metric='logloss',n_jobs=1,tree_method='hist'))])
+        space = {'model__max_depth':[1,2,3,4], 'model__n_estimators':[80,150,250,400],
+                 'model__learning_rate':[.015,.03,.06,.1], 'model__min_child_weight':[1,3,5,8],
+                 'model__reg_lambda':[1,3,8,15], 'model__reg_alpha':[0,.1,.5,2],
+                 'model__gamma':[0,.1,.5], 'model__subsample':[.7,.85,1.],
+                 'model__colsample_bytree':[.65,.85,1.], 'model__scale_pos_weight':[1.,ratio**.5,ratio,ratio*1.5]}
+        from sklearn.base import clone
+        best = None
+        for params in ParameterSampler(space,n_iter=96,random_state=42):
+            candidate = clone(pipe).set_params(**params)
+            oof = cross_val_predict(candidate,Xtr,ytr,cv=cv,method='predict_proba',n_jobs=1)[:,1]
+            ap = average_precision_score(ytr,oof)
+            for t in np.unique(np.r_[np.arange(.01,1.,.01),np.quantile(oof,np.linspace(0,1,101))]):
+                pred = oof>=t
+                acc = accuracy_score(ytr,pred)
+                prec = precision_score(ytr,pred,zero_division=0)
+                rec = recall_score(ytr,pred,zero_division=0)
+                bal = recall_score(ytr,pred,average='macro',zero_division=0)
+                # Geometric mean penalises collapse of any requested metric.
+                score = (acc*prec*rec*bal)**.25
+                key = (score, f1_score(ytr,pred,zero_division=0),ap)
+                if best is None or key>best[0]:
+                    best = (key,params,float(t),float(bal))
+        _, best_params, self.best_threshold, cv_macro_recall = best
+        fitted = clone(pipe).set_params(**best_params).fit(Xtr,ytr)
+        self.imputer = fitted.named_steps['impute']
+        self.scaler = fitted.named_steps['scale']
+        self.model = fitted.named_steps['model']
+        X_scaled = self.scaler.transform(self.imputer.transform(Xtr))
         self.X_scaled_bg = X_scaled
-
-        neg_count = np.sum(y == 0)
-        pos_count = np.sum(y == 1)
-        scale_pos_weight = (neg_count / pos_count) if pos_count > 0 else 1.0
-
-        if len(np.unique(y)) > 1 and np.min(np.bincount(y)) > 1:
-            smote = SMOTE(random_state=42, k_neighbors=min(1, np.min(np.bincount(y)) - 1))
-            X_res, y_res = smote.fit_resample(X_scaled, y)
-        else:
-            X_res, y_res = X_scaled, y
-
-        self.model = XGBClassifier(
-            n_estimators=200,
-            max_depth=5,
-            learning_rate=0.03,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            scale_pos_weight=scale_pos_weight,
-            random_state=42,
-            eval_metric='logloss'
-        )
-
-        self.model.fit(X_res, y_res)
-        probs = self.model.predict_proba(X_scaled)[:, 1] if len(np.unique(y)) > 1 else self.model.predict(X_scaled)
-        
-        best_f1 = -1
-        best_thresh = 0.5
-        for thresh in np.arange(0.2, 0.8, 0.02):
-            p_preds = (probs >= thresh).astype(int)
-            f1 = f1_score(y, p_preds, zero_division=0)
-            if f1 > best_f1:
-                best_f1 = f1
-                best_thresh = thresh
-
-        self.best_threshold = best_thresh
-        final_preds = (probs >= self.best_threshold).astype(int)
-
-        self.metrics = {
-            'accuracy': round(float(accuracy_score(y, final_preds)), 2),
-            'recall': round(float(recall_score(y, final_preds, zero_division=0)), 2),
-            'precision': round(float(precision_score(y, final_preds, zero_division=0)), 2),
-            'f1': round(float(f1_score(y, final_preds, zero_division=0)), 2),
-            'roc_auc': round(float(roc_auc_score(y, probs)) if len(np.unique(y)) > 1 else 0.85, 2)
-        }
+        self.training_medians = dict(zip(self.features,self.imputer.statistics_))
+        probs = self.model.predict_proba(self.scaler.transform(self.imputer.transform(Xte)))[:,1]
+        final_preds = (probs>=self.best_threshold).astype(int)
+        self.metrics = {'accuracy':round(float(accuracy_score(yte,final_preds)),2),'recall':round(float(recall_score(yte,final_preds,zero_division=0)),2),'precision':round(float(precision_score(yte,final_preds,zero_division=0)),2),'f1':round(float(f1_score(yte,final_preds,zero_division=0)),2),'roc_auc':round(float(roc_auc_score(yte,probs)),2),'macro_recall':round(float(recall_score(yte,final_preds,average='macro',zero_division=0)),2)}
+        self.training_summary = {'eligible':len(df_train),'progressors':int(y.sum()),'train':len(Xtr),'test':len(Xte),'cv_macro_recall':cv_macro_recall,'parameters':best_params}
 
         # Fit Dynamic Explainers
         self.shap_explainer = _compatible_tree_explainer(self.model)
@@ -854,13 +945,19 @@ def get_classifier(data, feature_signature, cache_revision):
     engine.train(data)
     return engine
 
-predictor = get_classifier(df, expected_features, "feature-contract-v2")
+predictor = get_classifier(df, expected_features, "pre-progression-joint-metrics-v3")
 if tuple(predictor.features) != expected_features or tuple(getattr(predictor.scaler, "feature_names_in_", expected_features)) != expected_features:
     get_classifier.clear()
-    predictor = get_classifier(df, expected_features, "feature-contract-v2")
+    predictor = get_classifier(df, expected_features, "pre-progression-joint-metrics-v3")
 if tuple(predictor.features) != expected_features or tuple(getattr(predictor.scaler, "feature_names_in_", expected_features)) != expected_features:
     st.error("The trained classifier and dataset feature order do not match.")
     st.stop()
+# Replace legacy globally imputed model inputs with training-only medians.
+for _f in predictor.features:
+    _raw = df['_observed_'+_f].replace([np.inf,-np.inf],np.nan)
+    if _f == 'gender_encoded':
+        _raw = _raw.where(df['_baseline_gender_observed'].astype(bool))
+    df[_f] = _raw.fillna(predictor.training_medians[_f])
 all_features = predictor.features
 interpretable_feature_names = [FEATURE_DISPLAY_NAMES[f] for f in all_features]
 
@@ -2044,13 +2141,16 @@ st.markdown("""<style>
 # One continuous interrogation page; original chart renderers and columns retained.
 _xai_pages = [
     "Patient Evidence & AI Explanation",
-    "Decision Pathway & Scenario Exploration",
-    "Patient & Cohort Comparison"
+    "Clinical Evidence & Cohort Comparison",
+    "Decision Pathway & Scenario Exploration"
 ]
 if "xai_active_page" not in st.session_state:
     st.session_state["xai_active_page"] = "Patient Evidence & AI Explanation"
 if "xai_navigation_radio" not in st.session_state:
     st.session_state["xai_navigation_radio"] = "Patient Evidence & AI Explanation"
+for _nav_key in ("xai_active_page", "xai_navigation_radio", "_xai_navigation_pending"):
+    if st.session_state.get(_nav_key) in ("Clinical Evidence Interrogation", "Patient & Cohort Comparison"):
+        st.session_state[_nav_key] = "Clinical Evidence & Cohort Comparison"
 if "_xai_navigation_pending" in st.session_state:
     _target_page = st.session_state.pop("_xai_navigation_pending")
     if _target_page in _xai_pages:
@@ -2115,7 +2215,7 @@ with _settings_col:
                     return {"Plausible":"color:#087E8B;font-weight:700",
                             "Questionable":"color:#b45309;font-weight:700",
                             "More evidence required":"color:#1d4ed8;font-weight:700"}.get(v, "")
-                st.dataframe(_assessment_df[["timestamp", "feature_name", "status", "rationale", "model_prediction", "shap_log_odds"]]
+                _safe_dataframe(_assessment_df[["timestamp", "feature_name", "status", "rationale", "model_prediction", "shap_log_odds"]]
                     .style.map(_status_colour, subset=["status"]), hide_index=True, use_container_width=True)
             else:
                 st.info("No feature assessments saved for this patient. Select a feature and save an interpretation in Feature Interrogation.")
@@ -4195,7 +4295,13 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
     .clinical-title-row .info-tooltip {margin-left:0!important;font-size:15px!important;}
     </style>""", unsafe_allow_html=True)
     st.markdown("### Patient Progression & Model Reasoning")
-    edss_left, shap_right = st.columns(2, gap="medium")
+    _visits = patient_records.assign(_visit_order=pd.to_numeric(patient_records.timepoints.str[1:], errors="coerce")).sort_values("_visit_order")
+    _labels = _visits.timepoints.astype(str).tolist()
+    edss_left, association_right = st.columns(2, gap="medium")
+    trajectory_left, shap_right = st.columns(2, gap="medium")
+    with trajectory_left:
+        _controls = st.container()
+    _details = st.container()
     with edss_left:
         with st.container(border=True):
             _visits = patient_records.copy()
@@ -4204,8 +4310,7 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             )
             _visits = _visits.sort_values("_visit_order")
             _scores = pd.to_numeric(_visits["EDSS score"], errors="coerce").to_numpy()
-            _labels = [VISIT_DATE_MAPPING.get(str(t).lower(), str(t))
-                       for t in _visits["timepoints"]]
+            _labels = _visits.timepoints.astype(str).tolist()
             _base = float(_scores[0])
             _level = _base + min_increase_for_progression(_base)
             _observed = calc_progression(_visits)
@@ -4219,7 +4324,7 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             _model_bg = "#fef2f2" if pred_class_val == 1 else "#EAF6F5"
             _inline_agreement = ""
             if _agree is not None:
-                _agreement_text = "Model and recorded outcome agree" if _agree else "Model and recorded outcome differ"
+                _agreement_text = "Latest AI class and recorded outcome agree" if _agree else "Latest AI class and recorded outcome differ"
                 _agreement_color = "#087E8B" if _agree else "#92400e"
                 _agreement_bg = "#EAF6F5" if _agree else "#fef3c7"
                 _inline_agreement = (f'<span class="clinical-status" style="margin-left:15px;color:{_agreement_color};'
@@ -4248,6 +4353,8 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             </div>""".replace("__AGREEMENT_HTML__", _inline_agreement), unsafe_allow_html=True)
 
             _edss_fig = go.Figure()
+            _visit_prob = predictor.model.predict_proba(predictor.scaler.transform(_visits[predictor.features]))[:, 1]
+            _visit_class = _visit_prob >= predictor.best_threshold
             _edss_fig.add_trace(go.Scatter(
                 x=_labels, y=_scores, mode="lines+markers", name="Recorded EDSS",
                 line=dict(color="#168bc4", width=4),
@@ -4265,7 +4372,7 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
             _confirmed_pair = None
             for _i in range(1, len(_scores) - 1):
                 if np.isfinite(_scores[_i]) and np.isfinite(_scores[_i+1]) and \
-                        _scores[_i] >= _level and _scores[_i+1] >= _level:
+                        _scores[_i] >= _level and _scores[_i+1] >= _level and int(_labels[_i+1][1:]) == int(_labels[_i][1:])+1:
                     _confirmed_pair = (_i, _i+1)
                     break
             if _confirmed_pair is not None:
@@ -4283,17 +4390,26 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
                     font=dict(size=11, color="#991b1b"), bgcolor="#fef2f2",
                    bordercolor="#B54747", borderpad=6
                 )
+            _first_ai_indices = np.flatnonzero(_visit_class)
+            if len(_first_ai_indices):
+                _first_ai = int(_first_ai_indices[0])
+                _edss_fig.add_trace(go.Scatter(x=[_labels[_first_ai]],y=[_scores[_first_ai]],mode='markers',marker=dict(symbol='diamond',size=15,color='#7c3aed'),name='First AI progression',customdata=[_visit_prob[_first_ai]],hovertemplate='First AI progression: %{x}<br>Model score: %{customdata:.1%}<extra></extra>'))
+                _edss_fig.add_annotation(x=_labels[_first_ai],y=_scores[_first_ai],text=f'AI progression: {_labels[_first_ai]}',showarrow=True,ax=35,ay=45,font=dict(color='#7c3aed',size=11),bgcolor='#f5f3ff')
+                _first_ai_summary = f'First AI progression classification: {_labels[_first_ai]} ({_visit_prob[_first_ai]:.1%}).'
+            else:
+                _first_ai_summary = 'No AI progression classification at available visits.'
             _edss_fig.update_layout(
-                height=390, margin=dict(l=45, r=18, t=62, b=65),
+                height=420, margin=dict(l=45, r=18, t=55, b=70),
                 paper_bgcolor="white", plot_bgcolor="white",
                 font=dict(family="Inter, Segoe UI, sans-serif", color="#475569", size=12),
-                xaxis=dict(title="Clinical visits", type="category", showgrid=False),
+                xaxis=dict(type="category", showgrid=False, categoryorder="array", categoryarray=_labels),
                 yaxis=dict(title="EDSS score", range=[0, 10], dtick=2,
                            gridcolor="#e5e7eb", zeroline=False),
-                showlegend=False
+                showlegend=True, legend=dict(orientation="h", y=-0.15)
             )
             st.plotly_chart(_edss_fig, width="stretch", key="overview_edss_simple",
                             config={"displayModeBar": False})
+            st.markdown(f"**{_first_ai_summary}**")
             _record_col, _model_col = st.columns(2)
             with _record_col:
                 st.caption("Recorded EDSS outcome")
@@ -4302,9 +4418,9 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
                 st.caption("AI classification")
                 st.markdown(f"<span style='color:{_model_color};font-weight:750'>{_model_label}</span>", unsafe_allow_html=True)
             st.caption("Model score for progression")
-            st.markdown(f"<div style='font-size:23px;font-weight:750;color:#0f172a'>{prog_risk:.1%} <span style='font-size:11px;font-weight:400;color:#64748b'>Using the patient's recorded measurements</span></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='font-size:23px;font-weight:750;color:#0f172a'>{prog_risk:.1%} <span style='font-size:11px;font-weight:400;color:#64748b'>Using visit inputs (missing values imputed)</span></div>", unsafe_allow_html=True)
             st.progress(min(max(float(prog_risk), 0.0), 1.0))
-            st.caption("Recorded EDSS shows observed disability over visits. The XGBoost score classifies historical progression; it is not a validated future-risk estimate.")
+            st.caption(f"AI markers use each visit’s model inputs and the same {predictor.best_threshold:.0%} decision threshold. Retrospective classifications, potentially using imputed inputs; not confirmed EDSS events or validated early predictions.")
             
     with shap_right:
         with st.container(border=True):
@@ -4332,7 +4448,7 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
                     "Towards Sustained Disability Progression": "#B54747", "Against Sustained Disability Progression": "#087E8B"})
             _fig_shap.update_traces(hovertemplate="%{y}<br>Model contribution: %{x:+.3f}<extra></extra>")
             _fig_shap.update_layout(
-                height=max(390, 27 * len(_shap_df) + 155), margin=dict(l=8, r=14, t=10, b=65),
+                height=max(420, 27 * len(_shap_df) + 155), margin=dict(l=8, r=14, t=10, b=65),
                 xaxis_title="Influence on model classification", yaxis_title="",
                 paper_bgcolor="white", plot_bgcolor="white",
                 font=dict(family="Inter, Segoe UI, sans-serif", color="#475569", size=12),
@@ -4360,116 +4476,542 @@ if st.session_state["xai_active_page"] == "Patient Evidence & AI Explanation":
                             f"{html.escape(_down_label)} had the strongest influence on identifying that the patient has not experienced sustained disability progression.",
                             unsafe_allow_html=True)
             st.caption("SHAP contributions show which clinical and walking measurements support or oppose the model's recorded-progression classification; they do not establish causes.")
-    st.divider()
-    st.markdown("### Feature Interrogation · SHAP-ranked feature")
+    with _controls:
+        st.markdown("### Feature Interrogation · SHAP-ranked feature")
 
-    _trajectory_feature = _apply_selection(
-        "Select a SHAP-ranked feature", _interrogation_options,
-        "overview_trajectory_feature", _interrogation_options[0],
-        format_func=lambda f: f"Rank {_rank_by_feature[f]+1} of {len(predictor.features)} · {FEATURE_DISPLAY_NAMES.get(f,f)}",
-        button_label="Show trajectory",
-    )
-    _trajectory_col = st.container()
-    with _trajectory_col:
-        with st.container(border=True):
-            st.markdown("""<div class="clinical-title-row">
-              <span class="clinical-title-text">Longitudinal Metric Trajectory</span>
-              <span class="info-tooltip" tabindex="0" aria-label="About longitudinal metric trajectory">ⓘ
-                <span class="tooltiptext"><b>How to read this chart</b><br>
-                The line shows measurements recorded at clinical visits. The labels describe changes
-                between visits. Age is contextual, not a clinical trend.
-                </span>
-              </span></div>""", unsafe_allow_html=True)
-            _history = pd.to_numeric(_visits[_trajectory_feature], errors="coerce")
-            _valid_history = _history.dropna()
-            _feature_label = FEATURE_DISPLAY_NAMES[_trajectory_feature]
-            _unit_map = {
-                "age": "years", "numrelapse2": "relapses", "walkdur_all_sum_w": "s",
-                "wbsteps_all_sum_w": "steps", "ws_30_avg_w": "m/s",
-                "ws_30_p90_w": "m/s", "cadence_all_avg_w": "steps/min",
-                "strlen_30_avg_w": "cm", "cadence_all_var_w": ""
-            }
-            _unit = _unit_map.get(_trajectory_feature, "")
-            _first = float(_valid_history.iloc[0]) if len(_valid_history) else float("nan")
-            _latest = float(_valid_history.iloc[-1]) if len(_valid_history) else float("nan")
-            _previous = float(_valid_history.iloc[-2]) if len(_valid_history) > 1 else float("nan")
-            _delta = _latest - _first
-            _recent_delta = _latest - _previous
-            _pct = 100 * _delta / abs(_first) if np.isfinite(_delta) and abs(_first) > 1e-9 else float("nan")
-            _change_text = (f"{_delta:+.2f} {_unit}" +
-                            (f" ({_pct:+.1f}%)" if np.isfinite(_pct) else ""))
-            _recent_text = f"{_recent_delta:+.2f} {_unit}" if np.isfinite(_recent_delta) else "Not available"
-            if _trajectory_feature == "age":
-                _status, _status_color = "PATIENT CONTEXT · AGE", "#2563eb"
-                _main_text = f"Latest age: {_latest:.0f} years" if np.isfinite(_latest) else "Age unavailable"
-                _description = "Age is a contextual feature, not a clinical trend or a measure of worsening MS."
-            elif len(_valid_history) < 2:
-                _status, _status_color = "INSUFFICIENT HISTORY", "#64748b"
-                _main_text = "At least two visits are needed"
-                _description = "There are not enough recorded measurements to describe a change."
-            elif abs(_delta) < 1e-10:
-                _status, _status_color = "UNCHANGED", "#087E8B"
-                _main_text = f"No change since first visit (0 {_unit})"
-                _description = "The first and latest recorded measurements are the same."
-            elif np.isfinite(_pct) and abs(_pct) < 5:
-                _status, _status_color = "RELATIVELY STABLE", "#087E8B"
-                _main_text = f"Change since first visit: {_change_text}"
-                _description = "The overall change is small (less than 5% of the first value)."
-            elif _delta > 0:
-                _status, _status_color = "INCREASED", "#0369a1"
-                _main_text = f"Increase since first visit: {_change_text}"
-                _description = "The latest recorded value is higher than the first."
-            else:
-                _status, _status_color = "DECREASED", "#c2410c"
-                _main_text = f"Decrease since first visit: {_change_text}"
-                _description = "The latest recorded value is lower than the first."
+        # Patient-specific explanation, linked to the applied SHAP-ranked feature.
+        _ex_units = {'walkdur_all_sum_w': 's', 'wbsteps_all_sum_w': 'steps', 'wbouts_all_n_w': 'bouts', 'wbouts_10_n_w': 'bouts', 'wbouts_30_n_w': 'bouts', 'wbouts_60_n_w': 'bouts', 'wbdur_all_p90_w': 's', 'wbdur_all_var_w': 'dataset units', 'ws_10_30_avg_w': 'm/s', 'ws_30_avg_w': 'm/s', 'ws_10_p90_w': 'm/s', 'ws_30_p90_w': 'm/s', 'strlen_10_30_avg_w': 'm', 'strlen_30_avg_w': 'm', 'cadence_all_avg_w': 'steps/min', 'cadence_30_avg_w': 'steps/min', 'cadence_30_p90_w': 'steps/min', 'strdur_30_avg_w': 's', 'ws_30_var_w': 'dataset units', 'age': 'years'}
+        _ex_definitions = {'walkdur_all_sum_w': 'Total time spent walking during the measurement period.', 'wbsteps_all_sum_w': 'Total steps accumulated during walking bouts.', 'wbouts_all_n_w': 'Number of distinct walking episodes.', 'wbouts_10_n_w': 'Number of walking episodes longer than 10 seconds.', 'wbouts_30_n_w': 'Number of walking episodes longer than 30 seconds.', 'wbouts_60_n_w': 'Number of walking episodes longer than 60 seconds.', 'wbdur_all_p90_w': '90th percentile of walking episode duration; describes longer bouts.', 'wbdur_all_var_w': 'Variation in duration across walking episodes.', 'ws_10_30_avg_w': 'Reflects walking performance during everyday short walking bouts lasting 10–30 seconds.', 'ws_30_avg_w': 'Average walking speed during bouts longer than 30 seconds.', 'ws_10_p90_w': '90th percentile of walking speed in bouts longer than 10 seconds.', 'ws_30_p90_w': '90th percentile of walking speed in bouts longer than 30 seconds.', 'strlen_10_30_avg_w': 'Average distance covered in a stride during 10–30 second bouts.', 'strlen_30_avg_w': 'Average distance covered in a stride during bouts longer than 30 seconds.', 'cadence_all_avg_w': 'Average stepping rate across walking bouts.', 'cadence_30_avg_w': 'Average stepping rate during bouts longer than 30 seconds.', 'cadence_30_p90_w': '90th percentile of stepping rate during bouts longer than 30 seconds.', 'strdur_30_avg_w': 'Average time taken to complete a stride during bouts longer than 30 seconds.', 'ws_30_var_w': 'Variation in walking speed during bouts longer than 30 seconds.', 'age': 'Age in years; a demographic context variable, not a mobility measurement.', 'gender_encoded': 'Numerically encoded gender category used by the model; not an ordered clinical measurement.'}
+        _interrogation_mode = st.radio("Interrogation mode", ["Single feature", "All features in selected domain"],
+                                       horizontal=True, key="overview_interrogation_mode", label_visibility="collapsed")
+    # Match peers by recorded baseline age band and gender, excluding the patient.
+    _match_data = df.assign(_match_visit=pd.to_numeric(df.timepoints.str[1:],errors='coerce')).sort_values('_match_visit')
+    _match_base = _match_data.drop_duplicates('Local Participant',keep='first').set_index('Local Participant')
+    _match_age = _match_base['_observed_age'].apply(_age_group_10y)
+    _match_gender = _match_base['_observed_gender_encoded'].where(_match_base['_baseline_gender_observed'].astype(bool))
+    _patient_age = _match_age.loc[selected_pid]
+    _patient_gender = _match_gender.loc[selected_pid]
+    _match_ids = _match_base.index[(_match_age==_patient_age)&(_match_gender==_patient_gender)].difference([selected_pid]) if _patient_age!='Unknown age' and pd.notna(_patient_gender) else []
+    _matched_visits = _match_data[_match_data['Local Participant'].isin(_match_ids)]
+    _gender_text = next((str(k).title() for k,v in df.attrs.get('gender_encoding',{}).items() if v==_patient_gender),str(_match_base.loc[selected_pid,'gender']).title())
+    _match_label = f'Age {_patient_age} · {_gender_text}'
+    def _peer_trajectory(feature, relative=False):
+        col = '_observed_'+feature
+        peer = _matched_visits[['Local Participant','timepoints',col]].copy()
+        peer[col] = pd.to_numeric(peer[col],errors='coerce').replace([np.inf,-np.inf],np.nan)
+        if relative:
+            baseline = peer.groupby('Local Participant')[col].transform(lambda x:x.iloc[0])
+            peer[col] = 100*(peer[col]-baseline)/baseline.abs().where(baseline.abs()>1e-9)
+        stats = peer.groupby('timepoints')[col].agg(['median','count']).reindex(_labels)
+        return stats['median'].where(stats['count']>=5),stats['count'].fillna(0)
+    def _add_peer_line(fig, feature, relative=False, color='#64748b', name=None):
+        med, counts = _peer_trajectory(feature,relative)
+        if not med.notna().any(): return False
+        fig.add_trace(go.Scatter(x=_labels,y=med,customdata=counts,mode='lines+markers',connectgaps=False,
+            name=name or _match_label,line=dict(color=color,dash='dash',width=2),marker=dict(size=5),
+            hovertemplate=f'{_match_label}<br>%{{x}}: %{{y:.2f}}'+('%' if relative else '')+'<br>Peers: %{customdata}<extra></extra>'))
+        return True
+    if _interrogation_mode == "Single feature":
+        with _controls:
+            _trajectory_feature = _apply_selection(
+                "Select a SHAP-ranked feature", _interrogation_options,
+                "overview_trajectory_feature", _interrogation_options[0],
+                format_func=lambda f: f"Rank {_rank_by_feature[f]+1} of {len(predictor.features)} · {FEATURE_DISPLAY_NAMES.get(f,f)}",
+                button_label="Show trajectory",
+            )
+        _ex_f = _trajectory_feature
+        _ex_col = "_observed_" + _ex_f
+        _ex_unit = _ex_units.get(_ex_f, "")
+        _ex_base = float(_visits.iloc[0][_ex_col])
+        _ex_latest = float(_visits.iloc[-1][_ex_col])
+        _ex_model = float(patient_records.iloc[-1][_ex_f])
+        _ex_pct = (100 * (_ex_latest - _ex_base) / abs(_ex_base)
+                   if _ex_f not in ("age", "gender_encoded") and len(_visits) >= 2
+                   and np.isfinite(_ex_base) and np.isfinite(_ex_latest) and abs(_ex_base) > 1e-9 else np.nan)
+        _ex_cohort = df.assign(_ex_order=pd.to_numeric(df["timepoints"].str[1:], errors="coerce"))
+        _ex_cohort = _ex_cohort.sort_values("_ex_order").drop_duplicates("Local Participant", keep="last")
+        _ex_cohort = _ex_cohort[_ex_cohort["Local Participant"].isin(_match_ids)]
+        _ex_values = pd.to_numeric(_ex_cohort[_ex_col], errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+        _ex_median = float(_ex_values.median()) if len(_ex_values) and _ex_f != "gender_encoded" else np.nan
+        _ex_shap = float(_interrogation_shap[predictor.features.index(_ex_f)])
+        def _ex_format(value):
+            return f"{value:.2f} {_ex_unit}".strip() if np.isfinite(value) else "Not available"
+        _ex_patient_text = _ex_format(_ex_latest)
+        if _ex_f == "gender_encoded":
+            _ex_patient_text = str(_visits.iloc[-1].get("gender", "Unknown")) if np.isfinite(_ex_latest) else "Not available"
+        with _details, st.expander("Understanding the selected explanation", expanded=False):
+            st.markdown(f"**{FEATURE_DISPLAY_NAMES[_ex_f]}**")
+            _ex_cards = st.columns(4, gap="small")
+            _ex_cards[0].metric("Patient value", _ex_patient_text)
+            _ex_cards[1].metric("Since baseline", f"{_ex_pct:+.1f}%" if np.isfinite(_ex_pct) else "Not applicable" if _ex_f in ("age", "gender_encoded") else "Not available")
+            _ex_cards[2].metric("Matched cohort median", _ex_format(_ex_median) if _ex_f != "gender_encoded" else "Not applicable")
+            _ex_share, _ex_effect = _plain_ai_contribution(_ex_shap, _interrogation_shap)
+            _ex_cards[3].metric("AI influence", _ex_share)
+            st.caption(_ex_effect)
+            st.caption(f"Latest visit: {_visits.iloc[-1]['timepoints']} · Matched cohort: {_match_label} · latest observed visit per participant (n={len(_ex_values)}) · AI influence is the share of total absolute SHAP attribution, not a probability change.")
+            st.markdown("**Why is this feature relevant?**")
+            _ex_parts = [_ex_definitions[_ex_f]]
+            if not np.isfinite(_ex_latest):
+                _ex_parts.append("The latest observed measurement is missing; the explanation uses an imputed model input" + (f" ({_ex_format(_ex_model)})" if _ex_f != "gender_encoded" else "") + ".")
+            _ex_parts.append("Its clinical relevance requires further investigation; SHAP does not establish causality.")
+            st.markdown(" ".join(_ex_parts))
 
-            _traj_fig = go.Figure()
-            _traj_fig.add_trace(go.Scatter(
-                x=_labels, y=_history, mode="lines+markers",
-                line=dict(color=_status_color, width=3),
-                marker=dict(size=11, color=_status_color, line=dict(color="white", width=2)),
-                hovertemplate=f"%{{x}}<br>Recorded value: %{{y:.2f}} {_unit}<extra></extra>",
-                showlegend=False
-            ))
-            if len(_valid_history):
-                _last_pos = _history.last_valid_index()
-                _last_i = _history.index.get_loc(_last_pos)
+        _trajectory_col = trajectory_left
+        with _trajectory_col:
+            with st.container(border=True):
+                st.markdown("""<div class="clinical-title-row">
+                  <span class="clinical-title-text">Longitudinal Metric Trajectory</span>
+                  <span class="info-tooltip" tabindex="0" aria-label="About longitudinal metric trajectory">ⓘ
+                    <span class="tooltiptext"><b>How to read this chart</b><br>
+                    The line shows measurements recorded at clinical visits. The labels describe changes
+                    between visits. Age is contextual, not a clinical trend.
+                    </span>
+                  </span></div>""", unsafe_allow_html=True)
+                _history = pd.to_numeric(_visits["_observed_" + _trajectory_feature], errors="coerce")
+                _valid_history = _history.dropna()
+                _feature_label = FEATURE_DISPLAY_NAMES[_trajectory_feature]
+                _unit_map = {
+                    "age": "years", "numrelapse2": "relapses", "walkdur_all_sum_w": "s",
+                    "wbsteps_all_sum_w": "steps", "ws_30_avg_w": "m/s",
+                    "ws_30_p90_w": "m/s", "cadence_all_avg_w": "steps/min",
+                    "strlen_30_avg_w": "cm", "cadence_all_var_w": ""
+                }
+                _unit = _ex_units.get(_trajectory_feature, "")
+                _first = float(_valid_history.iloc[0]) if len(_valid_history) else float("nan")
+                _latest = float(_valid_history.iloc[-1]) if len(_valid_history) else float("nan")
+                _previous = float(_valid_history.iloc[-2]) if len(_valid_history) > 1 else float("nan")
+                _delta = _latest - _first
+                _recent_delta = _latest - _previous
+                _pct = 100 * _delta / abs(_first) if np.isfinite(_delta) and abs(_first) > 1e-9 else float("nan")
+                _change_text = (f"{_delta:+.2f} {_unit}" +
+                                (f" ({_pct:+.1f}%)" if np.isfinite(_pct) else ""))
+                _recent_text = f"{_recent_delta:+.2f} {_unit}" if np.isfinite(_recent_delta) else "Not available"
+                if _trajectory_feature == "age":
+                    _status, _status_color = "PATIENT CONTEXT · AGE", "#2563eb"
+                    _main_text = f"Latest age: {_latest:.0f} years" if np.isfinite(_latest) else "Age unavailable"
+                    _description = "Age is a contextual feature, not a clinical trend or a measure of worsening MS."
+                elif len(_valid_history) < 2:
+                    _status, _status_color = "INSUFFICIENT HISTORY", "#64748b"
+                    _main_text = "At least two visits are needed"
+                    _description = "There are not enough recorded measurements to describe a change."
+                elif abs(_delta) < 1e-10:
+                    _status, _status_color = "UNCHANGED", "#087E8B"
+                    _main_text = f"No change since first visit (0 {_unit})"
+                    _description = "The first and latest recorded measurements are the same."
+                elif np.isfinite(_pct) and abs(_pct) < 5:
+                    _status, _status_color = "RELATIVELY STABLE", "#087E8B"
+                    _main_text = f"Change since first visit: {_change_text}"
+                    _description = "The overall change is small (less than 5% of the first value)."
+                elif _delta > 0:
+                    _status, _status_color = "INCREASED", "#0369a1"
+                    _main_text = f"Increase since first visit: {_change_text}"
+                    _description = "The latest recorded value is higher than the first."
+                else:
+                    _status, _status_color = "DECREASED", "#c2410c"
+                    _main_text = f"Decrease since first visit: {_change_text}"
+                    _description = "The latest recorded value is lower than the first."
+
+                _traj_fig = go.Figure()
+                _traj_fig.add_trace(go.Scatter(
+                    x=_labels, y=_history, mode="lines+markers",
+                    line=dict(color=_status_color, width=3),
+                    marker=dict(size=11, color=_status_color, line=dict(color="white", width=2)),
+                    hovertemplate=f"%{{x}}<br>Recorded value: %{{y:.2f}} {_unit}<extra></extra>",
+                    showlegend=False
+                ))
+                if _trajectory_feature != "gender_encoded":
+                    _has_peer = _add_peer_line(_traj_fig,_trajectory_feature)
+                    if _has_peer:
+                        _traj_fig.add_annotation(x=1,y=1.02,xref='paper',yref='paper',xanchor='right',yanchor='bottom',text=f'Matched peers: {_match_label}',showarrow=False,font=dict(size=10,color='#475569'))
+                    else:
+                        st.caption('Matched cohort line unavailable: fewer than five observed peers per visit or missing demographics.')
+                if _trajectory_feature not in ("age", "gender_encoded"):
+                    _peer_values = _ex_cohort.loc[_ex_cohort["Local Participant"] != selected_pid, _ex_col]
+                    _annotate_unusual(_traj_fig, [(score, _labels[i], v, f"{kind}: {v:.3g} {_unit}")
+                        for i,v,kind,score in _unusual_points(_history, _peer_values)])
                 _traj_fig.add_annotation(
-                    x=_labels[_last_i], y=_latest, text=f"<b>Latest: {_latest:.2f} {_unit}</b>",
-                    showarrow=True, arrowhead=2, ax=-70, ay=43,
-                    bgcolor="white", bordercolor=_status_color, borderpad=7,
-                    font=dict(size=14, color="#17324d")
+                    x=0.0, y=1.16, xref="paper", yref="paper", xanchor="left", yanchor="bottom",
+                    text=(f"<b>{_status}</b><br>" +
+                          (f"First to latest: {_change_text}" if _trajectory_feature != "age" and np.isfinite(_delta)
+                           else f"Latest: {_latest:.0f} years" if np.isfinite(_latest) else _main_text)),
+                    showarrow=False, align="left", bgcolor=_status_color,
+                    bordercolor=_status_color, borderpad=6,
+                    font=dict(color="white", size=11)
                 )
-            _traj_fig.add_annotation(
-                x=0.0, y=1.16, xref="paper", yref="paper", xanchor="left", yanchor="bottom",
-                text=(f"<b>{_status}</b><br>" +
-                      (f"First to latest: {_change_text}" if _trajectory_feature != "age" and np.isfinite(_delta)
-                       else f"Latest: {_latest:.0f} years" if np.isfinite(_latest) else _main_text)),
-                showarrow=False, align="left", bgcolor=_status_color,
-                bordercolor=_status_color, borderpad=6,
-                font=dict(color="white", size=11)
-            )
-            _traj_fig.update_layout(
-                height=390, margin=dict(l=55, r=25, t=95, b=65),
-                xaxis=dict(title="Recorded clinical visit", tickangle=-30, gridcolor="#f1f5f9"),
-                yaxis=dict(title=_feature_label, gridcolor="#e2e8f0", automargin=True),
-                plot_bgcolor="white", paper_bgcolor="white",
-                font=dict(family="Inter, Segoe UI, sans-serif", color="#475569", size=12)
-            )
-            st.plotly_chart(_traj_fig, width="stretch", key="overview_longitudinal_trajectory",
-                            config={"displayModeBar": False})
-            st.caption(
-                f"{_feature_label}: {_description} "
-                + (f"First: {_first:.2f} {_unit}; latest: {_latest:.2f} {_unit}. "
-                   if np.isfinite(_first) and np.isfinite(_latest) else "")
+                _traj_fig.update_layout(
+                    height=390, margin=dict(l=55, r=25, t=95, b=65),
+                    xaxis=dict(title="Recorded clinical visit", tickangle=-30, gridcolor="#f1f5f9"),
+                    yaxis=dict(title=_feature_label, gridcolor="#e2e8f0", automargin=True),
+                    plot_bgcolor="white", paper_bgcolor="white",
+                    font=dict(family="Inter, Segoe UI, sans-serif", color="#475569", size=12)
+                )
+                st.plotly_chart(_traj_fig, width="stretch", key="overview_longitudinal_trajectory",
+                                config={"displayModeBar": False})
+                st.caption(f"Dashed line: matched peer median at each visit · {_match_label} · at least five observed peers per visit.")
+                st.caption("Unusual labels identify the strongest observation outside the cohort 1.5×IQR fences (at least 10 peers); not a clinical threshold.")
 
-            )
+    else:
+        _mobility_domains = [d for d in DMO_DOMAINS if d != "Demographics"]
+        _default_domain = next(FEATURE_DOMAIN[f] for f in _interrogation_options if FEATURE_DOMAIN[f] in _mobility_domains)
+        with _controls:
+            _selected_domain = _apply_selection("Select mobility domain", _mobility_domains,
+                                            "overview_interrogation_domain", _default_domain,
+                                            button_label="Show domain trajectories")
+        _domain_ranked = [f for f in _interrogation_options if FEATURE_DOMAIN[f] == _selected_domain]
+        with trajectory_left, st.container(border=True):
+            st.markdown(f"### {_selected_domain} · Combined feature interrogation")
+            st.caption("Solid lines: patient. Dashed lines: matched peer median change from each peer’s own baseline. Baseline = 0%.")
+            st.caption(f"Matched peers: {_match_label} · {len(_match_ids)} participants; at least five valid peers per visit.")
+            _domain_fig = go.Figure()
+            _domain_rows = []
+            _domain_flags = []
+            _domain_reference = df.assign(_order=pd.to_numeric(df.timepoints.str[1:], errors="coerce")).sort_values("_order").drop_duplicates("Local Participant", keep="last")
+            _domain_reference = _domain_reference[_domain_reference["Local Participant"].isin(_match_ids)]
+            _palette = px.colors.qualitative.Dark24
+            for _i, _f in enumerate(_domain_ranked):
+                _name = FEATURE_DISPLAY_NAMES[_f]
+                _u = _ex_units.get(_f, "")
+                _raw = pd.to_numeric(_visits["_observed_" + _f], errors="coerce").replace([np.inf, -np.inf], np.nan)
+                _base = float(_raw.iloc[0])
+                _last = float(_raw.iloc[-1])
+                _sv = float(_interrogation_shap[predictor.features.index(_f)])
+                _rank = _rank_by_feature[_f] + 1
+                _share, _effect = _plain_ai_contribution(_sv, _interrogation_shap)
+                _valid_base = np.isfinite(_base) and abs(_base) > 1e-9
+                _relative = 100 * (_raw - _base) / abs(_base) if _valid_base else _raw * np.nan
+                _color = _palette[_i % len(_palette)]
+                if _valid_base:
+                    _domain_fig.add_trace(go.Scatter(x=_labels, y=_relative, customdata=_raw,
+                        mode="lines+markers", connectgaps=False,
+                        name=f"#{_rank} · {_name}", line=dict(color=_color, width=2.5),
+                        marker=dict(size=8),
+                        hovertemplate=f"<b>{_name}</b><br>%{{x}}<br>Recorded: %{{customdata:.2f}} {_u}<br>Baseline change: %{{y:+.1f}}%<br>AI influence: {_share}<br>{_effect}<extra></extra>"))
+                    _add_peer_line(_domain_fig,_f,relative=True,color=_color,name=f'{_name} · matched peers')
+                    for _j,_v,_kind,_score in _unusual_points(_raw, _domain_reference["_observed_"+_f]):
+                        _domain_flags.append((_score, _labels[_j], float(_relative.iloc[_j]), f"{_name}<br>{_kind}: {_v:.3g} {_u}"))
+                _movement = (f"Increased {abs(_relative.iloc[-1]):.1f}%" if _relative.iloc[-1] > 0 else f"Decreased {abs(_relative.iloc[-1]):.1f}%" if _relative.iloc[-1] < 0 else "Unchanged") if np.isfinite(_relative.iloc[-1]) else "Not comparable"
+                _domain_rows.append({"Mobility feature": f"#{_rank} · {_name}",
+                    "Domain": _selected_domain,
+                    "First measurement": f"{_base:.2f} {_u}" if np.isfinite(_base) else "Unavailable",
+                    "Latest measurement": f"{_last:.2f} {_u}" if np.isfinite(_last) else "Unavailable (model input imputed)",
+                    "Since first visit": _movement,
+                    "How much it influenced AI": _share,
+                    "What it supports": _effect,
+                    "Recorded visits": f"{_raw.notna().sum()}/{len(_raw)}" + (" · not plotted" if not _valid_base else "")})
+            if len(_domain_fig.data):
+                _annotate_unusual(_domain_fig, _domain_flags)
+                _domain_fig.add_hline(y=0, line_dash="dash", line_color="#94a3b8")
+                _domain_fig.update_layout(template="plotly_white", height=460,
+                    margin=dict(l=35,r=20,t=65,b=35), xaxis_title="Recorded clinical visit",
+                    yaxis_title="Change from baseline (%)", legend=dict(orientation="h", y=-0.22),
+                    hovermode="closest")
+                st.plotly_chart(_domain_fig, width="stretch", key="overview_domain_trajectory",
+                                config={"displayModeBar": False})
+            else:
+                st.info("No features have a usable non-zero baseline for percentage change.")
+            with _details, st.expander("Understanding the selected explanation", expanded=False):
+                _safe_dataframe(pd.DataFrame(_domain_rows), hide_index=True)
+            st.caption("Only the strongest unusual observation is labelled (cohort 1.5×IQR fences; at least 10 peers). Missing observations are not imputed in this plot. Features with missing or zero baseline remain in the table but cannot be plotted as percentage change. AI influence is the percentage of total absolute SHAP attribution across all model features; it is not a probability change. Direction describes the modelled instance, not longitudinal change or clinical improvement.")
 
+    with association_right, st.container(border=True):
+        from scipy.stats import spearmanr
+        st.markdown("### Mobility profile · EDSS & cohort comparison")
+        _ac = df.assign(_order=pd.to_numeric(df.timepoints.str[1:], errors="coerce")).sort_values("_order")
+        _ac_first = _ac.drop_duplicates("Local Participant", keep="first").set_index("Local Participant")
+        _ac_first["Age Group"] = _ac_first["_observed_age"].apply(_age_group_10y)
+        _ac_first.loc[~_ac_first["_baseline_gender_observed"].astype(bool), "gender"] = "Unknown"
+        _ao, _go = _subgroup_options(_ac_first)
+        _ca, _cg = st.columns(2)
+        _ag = _ca.selectbox("Age group", _ao, key="overview_edss_age")
+        _gg = _cg.selectbox("Gender", _go, key="overview_edss_gender")
+        _ids = _filter_subgroup(_ac_first, _ag, _gg).index.difference([selected_pid])
+        _ac_ref = _ac.drop_duplicates("Local Participant", keep="last")
+        _ac_ref = _ac_ref[_ac_ref["Local Participant"].isin(_ids)]
+        _mobility_radial(_ac_ref, _visits.iloc[-1], [f for f in predictor.features if FEATURE_DOMAIN[f]!='Demographics'], 'overview_mobility_radial')
     st.divider()
 
 
 # Dedicated second workspace — full decision tree, all-feature scenarios, live summary, and sensitivity.
+if st.session_state["xai_active_page"] == "Clinical Evidence & Cohort Comparison":
+    from scipy.stats import spearmanr
+    st.markdown("## Clinical Evidence & Cohort Comparison")
+    st.caption("Is the AI explanation clinically plausible? · Observational research evidence, not causal or diagnostic validation.")
+    pidcol, edcol = 'Local Participant', 'EDSS score'
+    dmos = [f for f in predictor.features if FEATURE_DOMAIN[f] != 'Demographics']
+    data = df.assign(_order=pd.to_numeric(df.timepoints.str[1:], errors='coerce')).sort_values('_order')
+    p = data[data[pidcol] == selected_pid]
+    first = data.drop_duplicates(pidcol, keep='first').set_index(pidcol)
+    last = data.drop_duplicates(pidcol, keep='last').set_index(pidcol)
+    baseline_record, latest_record = p.iloc[0], p.iloc[-1]
+    units = {f: ('dataset units' if 'var' in f else 'm/s' if f.startswith('ws_') and 'var' not in f else 'm' if f.startswith('strlen') else 'steps/min' if f.startswith('cadence') else 'steps' if f.startswith('wbsteps') else 'bouts' if f.startswith('wbouts') else 's') for f in dmos}
+    def obs(row, f):
+        return float(row.get('_observed_'+f, np.nan))
+    def fmt(v, f):
+        return f'{v:.2f} {units[f]}' if np.isfinite(v) else 'Unavailable'
+    def pct(a,z):
+        return 100*(z-a)/abs(a) if np.isfinite(a) and np.isfinite(z) and a != 0 else np.nan
+    def signed(v, suffix=''):
+        return f'{v:+.2f}{suffix}' if np.isfinite(v) else 'Unavailable'
+    def rho(x,y):
+        q = pd.DataFrame({'x':x,'y':y}).replace([np.inf,-np.inf],np.nan).dropna()
+        return (float(spearmanr(q.x,q.y).statistic) if len(q)>=3 and q.x.nunique()>1 and q.y.nunique()>1 else np.nan, len(q))
+    age = obs(baseline_record,'age'); gender = obs(baseline_record,'gender_encoded')
+    _all_dmos = dmos[:]
+    _global_domains = {k:v for k,v in DMO_DOMAINS.items() if k != "Demographics"}
+    _age = _age_group_10y(age)
+    _gender = str(baseline_record.get('gender','Unknown')).strip()
+    _baseline_groups = first.copy()
+    _baseline_groups['Age Group'] = _baseline_groups['_observed_age'].apply(_age_group_10y)
+    _baseline_groups['gender'] = _baseline_groups['gender'].fillna('Unknown').astype(str).str.strip()
+    _baseline_groups.loc[~_baseline_groups['_baseline_gender_observed'].astype(bool), 'gender'] = 'Unknown'
+    subgroup_age_options, subgroup_gender_options = _subgroup_options(_baseline_groups)
+    if st.session_state.get("cmp_patient") != selected_pid or any(k not in st.session_state for k in ("cmp_age", "cmp_gender", "cmp_domain")):
+        st.session_state.update({"cmp_patient":selected_pid, "cmp_age":_age if _age in subgroup_age_options else "All ages", "cmp_gender":_gender if _gender in subgroup_gender_options else "All genders", "cmp_domain":FEATURE_DOMAIN[next(f for f in _interrogation_options if f in _all_dmos)]})
+    age_control, gender_control, domain_control = st.columns(3)
+    with age_control: pct_age_group = st.selectbox("Age group", subgroup_age_options, key="cmp_age", format_func=lambda x: "Overall cohort" if x == "All ages" else x)
+    with gender_control: pct_gender = st.selectbox("Gender", subgroup_gender_options, key="cmp_gender")
+    with domain_control: domain = st.selectbox("DMO domain", ["All domains"]+list(_global_domains), key="cmp_domain")
+    axes = _all_dmos if domain == "All domains" else _global_domains[domain]
+    dmos = axes
+    subgroup_members = _filter_subgroup(_baseline_groups, pct_age_group, pct_gender)
+    ids = subgroup_members.index.difference([selected_pid]); ref = last.loc[last.index.intersection(ids)]
+    longitudinal = data[data[pidcol].isin(ids)]
+    cohort = patient_level_cohort[patient_level_cohort[pidcol].isin(ids)].copy()
+    st.caption(f"{_subgroup_label(pct_age_group,pct_gender)} · {len(ids)} reference participants · {domain}")
+    # Cohort AI reasoning and matched mobility profiles.
+
+    _pc_domains = {k: v for k, v in DMO_DOMAINS.items() if k != "Demographics"}
+    _pc_dmos = [f for vals in _pc_domains.values() for f in vals]
+    _pc_units = {
+        "walkdur_all_sum_w": "s", "wbsteps_all_sum_w": "steps",
+        "wbouts_all_n_w": "bouts", "wbouts_10_n_w": "bouts", "wbouts_30_n_w": "bouts", "wbouts_60_n_w": "bouts",
+        "wbdur_all_p90_w": "s", "wbdur_all_var_w": "dataset units",
+        "ws_10_30_avg_w": "m/s", "ws_30_avg_w": "m/s", "ws_10_p90_w": "m/s", "ws_30_p90_w": "m/s",
+        "strlen_10_30_avg_w": "m", "strlen_30_avg_w": "m",
+        "cadence_all_avg_w": "steps/min", "cadence_30_avg_w": "steps/min", "cadence_30_p90_w": "steps/min",
+        "strdur_30_avg_w": "s", "ws_30_var_w": "dataset units",
+    }
+    _pc_short = {
+        "walkdur_all_sum_w":"Walk duration", "wbsteps_all_sum_w":"Bout steps",
+        "wbouts_all_n_w":"All bouts", "wbouts_10_n_w":"Bouts >10s",
+        "wbouts_30_n_w":"Bouts >30s", "wbouts_60_n_w":"Bouts >60s",
+        "wbdur_all_p90_w":"P90 bout dur.", "wbdur_all_var_w":"Bout dur. var.",
+        "ws_10_30_avg_w":"Speed 10–30s", "ws_30_avg_w":"Speed >30s",
+        "ws_10_p90_w":"P90 speed >10s", "ws_30_p90_w":"P90 speed >30s",
+        "strlen_10_30_avg_w":"Stride 10–30s", "strlen_30_avg_w":"Stride >30s",
+        "cadence_all_avg_w":"Cadence all", "cadence_30_avg_w":"Cadence >30s",
+        "cadence_30_p90_w":"P90 cadence", "strdur_30_avg_w":"Stride dur.",
+        "ws_30_var_w":"Speed var. >30s",
+    }
+
+
+    # SHAP uses the existing model input snapshot; observed comparisons use baseline only.
+    @st.cache_data(show_spinner=False)
+    def _comparison_baselines(data):
+        ordered = data.assign(_visit=pd.to_numeric(data["timepoints"].str[1:], errors="coerce"))
+        baseline = ordered.sort_values(["Local Participant", "_visit"]).drop_duplicates("Local Participant").copy()
+        outcomes = data.groupby("Local Participant").apply(calc_progression)
+        baseline["Observed_Progression"] = baseline["Local Participant"].map(outcomes)
+        baseline = baseline.dropna(subset=["Observed_Progression", "EDSS score"])
+        baseline = baseline.rename(columns={"EDSS score":"Baseline_EDSS"})
+        for f in _pc_dmos + ["age", "gender_encoded"]:
+            baseline[f] = baseline["_observed_" + f]
+        baseline.loc[~baseline["_baseline_gender_observed"], "gender_encoded"] = np.nan
+        baseline["_pc_gender"] = baseline["gender"].astype(str).str.strip().str.casefold()
+        return baseline
+
+    _base = _comparison_baselines(df)
+    _selected = _base[_base["Local Participant"] == selected_pid]
+    _ref = _selected.iloc[0] if not _selected.empty else None
+    _outcome = "Unavailable" if _ref is None else ("Confirmed progression" if _ref["Observed_Progression"] == 1 else "No confirmed progression")
+    _local = np.asarray(predictor.compute_patient_shap(patient_records), dtype=float).reshape(-1)
+    _ix = [predictor.features.index(f) for f in _pc_dmos]
+    _top = _pc_dmos[int(np.argmax(np.abs(_local[_ix])))]
+    _age = _age_group_10y(age_val)
+    _gender = str(gender_val).strip()
+    st.markdown("### How does the AI reasoning compare?")
+    st.caption("AI ranks use latest model snapshots.")
+    if selected_pid not in subgroup_members.index: st.caption("Selected patient is outside the comparison subgroup.")
+    if cohort.empty: st.caption("No patients in this subgroup.")
+    else:
+        # Cache all cohort SHAP once per model/data; subset by participant ID.
+        @st.cache_data(show_spinner=False)
+        def _cmp_shap(data, model_signature, _engine):
+            values,_ = _engine.compute_cohort_shap(data)
+            return pd.DataFrame(np.abs(values),index=data["Local Participant"],columns=_engine.features)
+        signature = predictor.model.get_booster().save_raw().hex()
+        means = _cmp_shap(patient_level_cohort,signature,predictor).loc[cohort["Local Participant"],_pc_dmos].mean()
+        local = pd.Series(_local[_ix],index=_pc_dmos)
+        pr = local.abs().rank(method="min",ascending=False).astype(int)
+        cr = means.rank(method="min",ascending=False).astype(int)
+        ordered = sorted(axes,key=lambda f: -abs(local[f]))
+        if domain == "All domains" and not st.checkbox("Inspect all 19 ranks",key="cmp_all_ranks"): ordered=ordered[:7]
+        fig=go.Figure()
+        for f in ordered:
+            fig.add_trace(go.Scatter(x=[pr[f],cr[f]],y=[FEATURE_DISPLAY_NAMES[f]]*2,mode="lines",line=dict(color="#cbd5e1",width=2),hoverinfo="skip",showlegend=False))
+        tips=[]
+        for f in ordered:
+            raw=patient_records.iloc[-1]["_observed_"+f]
+            measurement=f"{raw:.4g} {_pc_units[f]}" if pd.notna(raw) else "Missing (model input imputed)"
+            direction="Raises progression model output" if local[f]>0 else "Lowers progression model output" if local[f]<0 else "No contribution"
+            tips.append(f"<b>{FEATURE_DISPLAY_NAMES[f]}</b><br>Measurement: {measurement}<br>Patient SHAP: {local[f]:+.4g} · rank {pr[f]}<br>Cohort mean |SHAP|: {means[f]:.4g} · rank {cr[f]}<br>Rank difference (patient − cohort): {pr[f]-cr[f]:+d}<br>{direction}")
+        for name,ranks,color,symbol in [("Cohort",cr,"#64748b","circle"),("Selected patient",pr,"#087E8B","diamond")]:
+            fig.add_trace(go.Scatter(x=[ranks[f] for f in ordered],y=[FEATURE_DISPLAY_NAMES[f] for f in ordered],mode="markers",name=name,marker=dict(color=color,symbol=symbol,size=[14 if f==ordered[0] else 10 for f in ordered]),text=tips,hovertemplate="%{text}<extra></extra>"))
+        _gap = max(ordered, key=lambda f: abs(int(pr[f])-int(cr[f])))
+        if abs(int(pr[_gap])-int(cr[_gap])) >= 5:
+            fig.add_annotation(x=int(pr[_gap]), y=FEATURE_DISPLAY_NAMES[_gap], text=f"Rank {pr[_gap]} vs {cr[_gap]}", showarrow=False, yshift=17, font=dict(size=11,color="#087E8B"))
+        fig.update_layout(height=max(260,68*len(ordered)+110),margin=dict(l=10,r=20,t=25,b=45),paper_bgcolor="white",plot_bgcolor="white",legend=dict(orientation="h",y=1.15),xaxis=dict(title="Rank across 19 DMOs · 1 = greatest influence",range=[-0.5,20.5],tickmode="linear",tick0=1,dtick=2,gridcolor="#e2e8f0"),yaxis=dict(autorange="reversed",automargin=True))
+        with st.container(border=True):
+            st.plotly_chart(fig,use_container_width=True,key="cmp_rank",config={"displaylogo":False,"staticPlot":False,"displayModeBar":True})
+
+        with st.popover('Explore feature relationship with EDSS', use_container_width=True):
+            _ef = st.selectbox('Mobility measurement', ordered, format_func=lambda f: FEATURE_DISPLAY_NAMES[f], key='cmp_edss_popup_feature')
+            _ec = '_observed_'+_ef
+            _pairs = ref[[_ec,edcol]].replace([np.inf,-np.inf],np.nan).dropna()
+            _r,_n = rho(_pairs[_ec],_pairs[edcol])
+            _ep = go.Figure()
+            _ep.add_scatter(x=_pairs[_ec],y=_pairs[edcol],mode='markers',name='Reference participants',marker=dict(color='#7398b5',opacity=.65),hovertemplate='Measurement: %{x:.3g}<br>EDSS: %{y:.1f}<extra></extra>')
+            if np.isfinite(obs(latest_record,_ef)):
+                _ep.add_scatter(x=[obs(latest_record,_ef)],y=[latest_record[edcol]],mode='markers',name='Selected patient',marker=dict(color='#b54747',size=13,symbol='diamond'))
+            _ep.update_layout(template='plotly_white',height=350,xaxis_title=FEATURE_DISPLAY_NAMES[_ef]+' ('+units[_ef]+')',yaxis_title='Recorded EDSS',legend=dict(orientation='h'))
+            st.plotly_chart(_ep,use_container_width=True,key='cmp_edss_popup_plot')
+            st.caption(f'Spearman ρ: {signed(_r)} · {_n} peers · patient AI rank {pr[_ef]} · cohort rank {cr[_ef]}. Association is not causation.')
+        f=ordered[0]; st.caption(f"{FEATURE_DISPLAY_NAMES[f]} is the most influential displayed DMO for this patient (rank {pr[f]}); cohort rank {cr[f]} across all 19 DMOs.")
+        if len(cohort)<10: st.caption("Small cohort: rankings may be unstable.")
+    st.divider()
+    st.markdown("### Matched mobility profiles")
+    a,b=st.columns([4,1])
+    a.markdown("**Selected non-progressor** · matched confirmed progressors")
+    with b.popover("Matching settings"):
+        n=st.slider("Number of progressors",1,10,5,key="cmp_n")
+        strategy=st.radio("Matching strategy",["Clinical matching + DMO similarity","DMO similarity only"],key="cmp_strategy")
+        st.caption("Standardised Euclidean distance · all 19 DMOs")
+        age_tol=st.number_input("Age tolerance (± years)",0,30,5,key="cmp_age_tol")
+        edss_tol=st.number_input("EDSS tolerance (±)",0.,5.,.5,.5,key="cmp_edss_tol")
+    if _ref is None or _ref["Observed_Progression"] != 0:
+        st.caption("Observed matching is available only for eligible non-progressors.")
+    else:
+        candidates=_base[(_base["Observed_Progression"]==1) & _base["Local Participant"].isin(ids)].copy()
+        if strategy=="Clinical matching + DMO similarity":
+            candidates=candidates[(candidates._pc_gender==_ref._pc_gender)&((candidates.age-_ref.age).abs()<=age_tol)&((candidates.Baseline_EDSS-_ref.Baseline_EDSS).abs()<=edss_tol)]
+        before=len(candidates)
+        candidates=candidates.dropna(subset=_pc_dmos+['age','gender_encoded'])
+        candidates=candidates[np.isfinite(candidates[_pc_dmos+['age','gender_encoded']]).all(axis=1)]
+        if before!=len(candidates): st.caption(f"{before-len(candidates)} candidate records excluded for missing or non-finite baseline inputs; no imputation used for observed matching.")
+        if not np.isfinite(_ref[_pc_dmos+['age','gender_encoded']].astype(float)).all():
+            st.caption("Selected patient has incomplete observed baseline inputs; matching unavailable without imputation.")
+        elif candidates.empty: st.caption("No eligible progressors meet the current criteria. Criteria were not relaxed.")
+        else:
+            train=np.asarray(predictor.X_scaled_bg)[:,_ix]; mu=train.mean(axis=0); sd=train.std(axis=0); sd=np.where(sd>1e-12,sd,1.)
+            def zscore(rows): return (predictor.scaler.transform(rows[predictor.features])[:,_ix]-mu)/sd
+            z=zscore(pd.concat([_selected,candidates],ignore_index=True)); delta=z[1:]-z[0]
+            dist=np.sqrt(np.sum(delta**2,axis=1))
+            peers=candidates.assign(DMO_Distance=dist).sort_values(["DMO_Distance","Local Participant"]).head(n)
+            rows=pd.concat([_selected,peers],ignore_index=True); zz=zscore(rows)[:,[_pc_dmos.index(f) for f in axes]]
+            _match1, _match2, _match3 = st.columns(3)
+            _match1.metric("Matched progressors", len(peers))
+            _match2.metric("Eligible progressors", len(candidates))
+            _match3.metric("Displayed mobility features", len(axes))
+            if len(peers)<n: st.caption("Fewer eligible patients than requested; criteria unchanged.")
+            if (pct_age_group!="All ages" and _age_group_10y(_ref.age)!=pct_age_group) or (pct_gender!="All genders" and _ref._pc_gender!=pct_gender.casefold()): st.caption("Selected baseline is outside the demographic filter.")
+            st.markdown("#### Interactive parallel coordinates")
+            # Independent raw-unit axes, like a classical parallel coordinates plot.
+            # Scatter traces preserve point hover and clickable patient legends.
+            fig=go.Figure()
+            raw=rows[axes].to_numpy(dtype=float).copy()
+            raw[0] = patient_records[axes].iloc[-1].to_numpy(dtype=float)
+            _model_visit = str(patient_records.iloc[-1]["timepoints"])
+            _model_z = (predictor.scaler.transform(patient_records[predictor.features].iloc[[-1]])[:,_ix]-mu)/sd
+            _model_z = _model_z[0, [_pc_dmos.index(f) for f in axes]]
+            ranges=[]
+            for j,f in enumerate(axes):
+                source = pd.to_numeric(_base[f], errors="coerce").to_numpy(dtype=float)
+                source=source[np.isfinite(source)]
+                lo=min(float(source.min()),float(raw[:,j].min())); hi=max(float(source.max()),float(raw[:,j].max()))
+                pad=(hi-lo)*.06 if hi>lo else max(abs(lo)*.05,.01)
+                ranges.append((lo-pad,hi+pad))
+            lows=np.array([r[0] for r in ranges]); highs=np.array([r[1] for r in ranges]); scaled=(raw-lows)/(highs-lows)
+            # Each vertical ruler has its own original measurement scale.
+            for j,f in enumerate(axes):
+                fig.add_shape(type="line",x0=j,x1=j,y0=0,y1=1,line=dict(color="#334155",width=1.5),layer="below")
+                for t in np.linspace(0,1,5):
+                    value=lows[j]+t*(highs[j]-lows[j])
+                    fig.add_shape(type="line",x0=j-.035,x1=j,y0=t,y1=t,line=dict(color="#334155",width=1))
+                    fig.add_annotation(x=j,y=t,text=f"{value:.3g}",showarrow=False,xanchor="right",xshift=-7,font=dict(size=10,color="#334155"),bgcolor="rgba(255,255,255,.82)")
+            palette=["#B54747","#C65D5D","#963D49","#D17A70","#A64D5D","#B85B39","#88404A","#C77B86","#A45B50","#D28C82"]
+            for i in list(range(1,len(rows)))+[0]:
+                r=rows.iloc[i]; edss=r.Baseline_EDSS
+                color="#087E8B" if i==0 else palette[(i-1)%len(palette)]
+                outcome="Selected non-progressor" if i==0 else "Confirmed progressor"
+                tips=[]
+                for j,f in enumerate(axes):
+                    if i==0:
+                        source_label = "Model input (imputed)" if pd.isna(patient_records.iloc[-1]["_observed_"+f]) else "Latest recorded model input"
+                        tips.append(f"<b>MS-{r['Local Participant']:g}</b><br>{outcome}<br>Baseline EDSS: {edss:g}<br>Model visit: {_model_visit}<br>{FEATURE_DISPLAY_NAMES[f]}<br>{source_label}: {raw[i,j]:.4g} {_pc_units[f]}<br>Reference z-score: {_model_z[j]:+.2f}")
+                    else:
+                        tips.append(f"<b>MS-{r['Local Participant']:g}</b><br>{outcome}<br>Baseline EDSS: {edss:g} · {r.timepoints}<br>{FEATURE_DISPLAY_NAMES[f]}<br>Observed baseline: {raw[i,j]:.4g} {_pc_units[f]}<br>Difference from selected model input: {raw[i,j]-raw[0,j]:+.4g} {_pc_units[f]}<br>Reference z-score: {zz[i,j]:+.2f}")
+                fig.add_trace(go.Scatter(x=list(range(len(axes))),y=scaled[i],mode="lines+markers",name=f"MS-{r['Local Participant']:g} · EDSS {edss:g}"+(" · model visit (draggable)" if i==0 else ""),line=dict(color=color,width=4 if i==0 else 2,dash="solid" if i==0 else ["solid","dash","dot","dashdot"][ (i-1)%4 ]),opacity=1 if i==0 else .78,marker=dict(color=color,size=12 if i==0 else 6),text=tips,hovertemplate="%{text}<extra></extra>"))
+            fig.update_layout(height=620,paper_bgcolor="white",plot_bgcolor="white",margin=dict(l=65,r=35,t=45,b=155),xaxis=dict(tickmode="array",tickvals=list(range(len(axes))),ticktext=[_pc_short[f]+"<br>("+_pc_units[f]+")" for f in axes],tickangle=-45 if len(axes)>7 else 0,range=[-.55,max(.55,len(axes)-.45)],showgrid=False,zeroline=False,automargin=True),yaxis=dict(range=[-.04,1.04],visible=False),hovermode="closest",hoverdistance=35,dragmode="zoom",hoverlabel=dict(bgcolor="white",font=dict(color="#17324d",size=12)),legend=dict(orientation="h",y=-.23,font=dict(size=11),itemclick="toggle",itemdoubleclick="toggleothers"))
+            # Evaluate actual model predictions at every observed candidate value.
+            # Single-feature interrogation: other model inputs remain fixed.
+            base_input = patient_records[predictor.features].iloc[[-1]].astype(float).copy()
+            base_prob = float(prog_risk)
+            grids = []
+            for j, f in enumerate(axes):
+                vals = pd.to_numeric(_base[f], errors="coerce").to_numpy(dtype=float)
+                vals = np.unique(np.r_[vals[np.isfinite(vals)], raw[0,j]])
+                inputs = pd.concat([base_input]*len(vals), ignore_index=True)
+                inputs[f] = vals
+                probs = predictor.model.predict_proba(predictor.scaler.transform(inputs[predictor.features]))[:,1]
+                grids.append(dict(name=FEATURE_DISPLAY_NAMES[f], unit=_pc_units[f], values=vals.tolist(), probabilities=probs.astype(float).tolist(), original=float(raw[0,j]), median=float(peers[f].median()), low=float(lows[j]), high=float(highs[j])))
+            fig.update_layout(width=None if len(axes)<=7 else max(1100,125*len(axes)),autosize=len(axes)<=7,dragmode=False)
+            import plotly.io as _pc_pio
+            payload = json.dumps(dict(patient=f"MS-{_ref['Local Participant']:g}", grids=grids, original=scaled[0].tolist(), probability=base_prob, threshold=float(predictor.best_threshold), trace=len(fig.data)-1, tips=list(fig.data[-1].text)), allow_nan=False).replace("<", "\\u003c")
+            plot = _pc_pio.to_html(fig,full_html=False,include_plotlyjs=True,div_id="ms-scenario-pcp",config={"displaylogo":False,"responsive":len(axes)<=7,"scrollZoom":False})
+            script = r"""
+<div style="font:14px Arial;color:#17324d;padding:10px;border:1px solid #dbe4ed;border-radius:8px;background:#f8fafc">
+<div style="font-size:15px;font-weight:750">How would this patient’s model prediction change?</div>
+<button id="pc-reset" style="background:#17324d;color:white;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;margin-top:6px">Restore original measurements</button><div id="pc-result" style="margin-top:8px" aria-live="polite"></div>
+<div style="margin-top:8px;color:#475569;font-size:12px">Drag a teal marker. Other model inputs stay unchanged.</div></div>
+<script>
+(function(){
+const d=__PAYLOAD__, gd=document.getElementById('ms-scenario-pcp'), out=document.getElementById('pc-result');
+let active=-1, pending=false, last=null;
+const pct=p=>(100*p).toFixed(1)+'%';
+const signed=v=>(v>=0?'+':'')+v.toFixed(2);
+const cls=p=>p>=d.threshold?'Progression':'No progression';
+function render(j,k){
+ const g=d.grids[j], v=g.values[k], p=g.probabilities[k], y=d.original.slice();
+ y[j]=(v-g.low)/(g.high-g.low);
+ const tips=d.grids.map((a,i)=>i===j?'Hypothetical '+a.name+': '+v.toPrecision(5)+' '+a.unit+' | model output '+pct(p):'Unchanged model input: '+a.original.toPrecision(5)+' '+a.unit);
+ Plotly.restyle(gd,{y:[y],text:[tips]},[d.trace]);
+ out.replaceChildren();
+ const heading=document.createElement('div');heading.style.cssText='font-size:16px;font-weight:650;line-height:1.55;margin-bottom:10px';
+ const direction=v>g.original?'increased':v<g.original?'decreased':'remained unchanged';
+ const change=p-d.probability;
+ const measurement=v===g.original?`${g.name} remains at ${Number(v.toPrecision(5))} ${g.unit}`:`${g.name} is ${direction} from ${Number(g.original.toPrecision(5))} to ${Number(v.toPrecision(5))} ${g.unit}`;
+ heading.textContent=`For patient ${d.patient}, if ${measurement}, while all other model inputs remain unchanged, XGBoost's estimated progression probability ${Math.abs(change)<1e-9?'remains at '+pct(p):(change>0?'increases':'decreases')+' from '+pct(d.probability)+' to '+pct(p)+' ('+Math.abs(100*change).toFixed(2)+' percentage points)'}. The model classification ${cls(p)===cls(d.probability)?'remains '+cls(p):'changes from '+cls(d.probability)+' to '+cls(p)}.`;
+ out.appendChild(heading); cards(p);
+}
+function cards(p){const row=document.createElement('div');row.style.cssText='display:flex;gap:12px;flex-wrap:wrap'; const delta=p-d.probability; const entries=[['Initial progression probability',pct(d.probability),'#B54747','#fef2f2']]; if(p!==null){entries.push(['Updated progression probability',pct(p),'#B54747','#fef2f2'],['Change (percentage points)',signed(100*delta),delta>0?'#B54747':delta<0?'#087E8B':'#64748B',delta>0?'#fef2f2':delta<0?'#EAF6F5':'#f1f5f9']);} entries.forEach(([label,value,color,bg])=>{const card=document.createElement('div');card.style.cssText=`flex:1;min-width:150px;padding:12px;border-radius:8px;background:${bg};border-left:4px solid ${color}`;const l=document.createElement('div');l.style.cssText='font-size:14px;font-weight:700;color:#17324d';l.textContent=label;const v=document.createElement('div');v.style.cssText=`font-size:30px;font-weight:800;color:${color}`;v.textContent=value;card.append(l,v);row.appendChild(card);});out.appendChild(row);}
+function reset(){last=null;active=-1;Plotly.restyle(gd,{y:[d.original],text:[d.tips]},[d.trace]);out.replaceChildren();const story=document.createElement("p");story.style.cssText="line-height:1.55;margin:8px 0 12px";story.textContent=`For patient ${d.patient}, the original model inputs give an XGBoost progression probability of ${pct(d.probability)}, classified as ${cls(d.probability)}. Drag a teal marker to explore how changing one measurement affects the model prediction.`;out.appendChild(story);cards(null);}
+function pos(e){const l=gd._fullLayout,r=gd.getBoundingClientRect();return {x:e.clientX-r.left-l.xaxis._offset,y:e.clientY-r.top-l.yaxis._offset};}
+function ready(){if(!gd||!gd._fullLayout||!gd._fullLayout.yaxis){setTimeout(ready,100);return;} reset(); document.getElementById("pc-reset").addEventListener("click",reset);
+ gd.addEventListener('pointerdown',e=>{const p=pos(e),l=gd._fullLayout;let best=16;active=-1;Array.from(gd.data[d.trace].y).forEach((v,i)=>{const dist=Math.hypot(l.xaxis.l2p(i)-p.x,l.yaxis.l2p(v)-p.y);if(dist<best){best=dist;active=i;}});if(active<0)return;e.preventDefault();e.stopImmediatePropagation();gd.setPointerCapture(e.pointerId);},true);
+ gd.addEventListener('pointermove',e=>{if(active<0)return;e.preventDefault();e.stopImmediatePropagation();last={j:active,y:pos(e).y};if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!last)return;const {j,y}=last;const g=d.grids[j], v=g.low+gd._fullLayout.yaxis.p2l(y)*(g.high-g.low);let k=0;for(let i=1;i<g.values.length;i++)if(Math.abs(g.values[i]-v)<Math.abs(g.values[k]-v))k=i;render(j,k);});},true);
+ const stop=()=>{active=-1;};gd.addEventListener('pointerup',stop,true);gd.addEventListener('pointercancel',stop,true);gd.addEventListener('lostpointercapture',stop,true);
+}ready();})();
+</script>""".replace("__PAYLOAD__",payload)
+            with st.container(border=True):
+                components.html('<div style="width:100%;overflow-x:auto">'+plot+'</div>'+script,height=980,scrolling=True)
+            st.caption("Teal: selected latest model inputs (possibly imputed). Red tones: observed peer baselines. Scenario scores are not validated future risks or causal effects.")
+
+
+
+
+
+# Large, near-full-screen dialogs for cohort demographic and mobility heatmap views.
+
 if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Exploration":
     st.markdown("### Simplified Model Decision Pathway")
     st.caption("The decision tree is a simplified approximation of XGBoost. Change one or more recorded measurements to explore both models.")
@@ -4726,44 +5268,28 @@ if st.session_state["xai_active_page"] == "Decision Pathway & Scenario Explorati
                           ["Surrogate global importance", f"{_tree_model.feature_importances_[_j]:.1%}"],
                           ["Current XGBoost score", f"{_hyp_score:.1%}"]]
                 _node_details.append(dict(title=FEATURE_DISPLAY_NAMES[_f], description=_definitions.get(_f, "Model input feature."), rows=_rows, note="SHAP describes the current XGBoost prediction, not the effect of changing this feature or a causal clinical relationship. Tree thresholds are model rules, not clinical cut-offs."))
-            _tree_html = _tree_pio.to_html(fig_surrogate_tree, full_html=False, include_plotlyjs=True,
-                div_id="ms-click-tree", config={"responsive": True, "displaylogo": False})
-            _popup_js = r"""
-<style>
-#ms-click-tree .annotation {cursor:pointer!important}
-#ms-node-dialog {box-sizing:border-box;width:min(520px,94vw);max-height:85vh;overflow:auto;border:1px solid #cbd5e1;border-radius:12px;padding:20px;color:#17324d;background:white;font:14px/1.5 Arial,sans-serif;box-shadow:0 12px 45px #17324d44}
-#ms-node-dialog::backdrop {background:#17324d55}
-#ms-node-dialog h3 {margin:0 32px 8px 0;font-size:20px;line-height:1.3}
-#ms-node-dialog p {margin:8px 0 12px}
-#ms-node-dialog dl {margin:0;display:grid;grid-template-columns:minmax(100px, 42%) minmax(0,1fr);gap:0}
-#ms-node-dialog dt,#ms-node-dialog dd {margin:0;padding:7px 5px;border-bottom:1px solid #e2e8f0;overflow-wrap:anywhere}
-#ms-node-dialog dt {font-weight:600;color:#475569}
-#ms-node-close {float:right;border:0;background:#17324d;color:white;border-radius:5px;padding:5px 10px;cursor:pointer}
-</style>
-<dialog id="ms-node-dialog" aria-labelledby="ms-node-title"><button id="ms-node-close" aria-label="Close feature details">Close</button><h3 id="ms-node-title"></h3><p id="ms-node-desc"></p><dl id="ms-node-rows"></dl><p id="ms-node-note" style="font-size:12px;color:#475569"></p></dialog>
-<script>
-(function(){
-const details=__NODE_DETAILS__, gd=document.getElementById('ms-click-tree'), dialog=document.getElementById('ms-node-dialog');
-function openNode(i){const d=details[i];if(!d)return;
- document.getElementById('ms-node-title').textContent=d.title;
- document.getElementById('ms-node-desc').textContent=d.description;
- document.getElementById('ms-node-note').textContent=d.note;
- const rows=document.getElementById('ms-node-rows');rows.replaceChildren();
- d.rows.forEach(([k,v])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;rows.append(dt,dd);});
- if(!dialog.open)dialog.showModal();}
-function ready(){if(!gd||!gd.on||!gd._fullLayout){setTimeout(ready,100);return;}
- gd.on('plotly_clickannotation',e=>openNode(e.index));
- function bindKeys(){gd.querySelectorAll('.annotation').forEach(el=>{const i=Number(el.getAttribute('data-index'));if(!el.hasAttribute('data-index')||!details[i])return;el.setAttribute('tabindex','0');el.setAttribute('role','button');el.setAttribute('aria-label',details[i].title);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openNode(i);}};});}
- bindKeys();gd.on('plotly_afterplot',bindKeys);
-}
- document.getElementById('ms-node-close').onclick=()=>dialog.close();
- dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();}});
- ready();
-})();
-</script>
-""".replace("__NODE_DETAILS__", json.dumps(_node_details, ensure_ascii=True).replace("<", "\\u003c"))
-            components.html(_tree_html + _popup_js, height=int(fig_surrogate_tree.layout.height)+12, scrolling=False)
-            st.caption("PROG. = progression. Click any node for feature influence and decision details; hover for a quick summary.")
+            _path_only = st.checkbox('Focus on current decision path', value=True, key='tree_focus_path')
+            if _path_only:
+                _path_fig = go.Figure()
+                _path_nodes = list(_hyp_path)
+                _path_fig.add_scatter(x=[0]*len(_path_nodes),y=list(range(len(_path_nodes),0,-1)),mode='lines+markers',line=dict(color='#f59e0b',width=3),marker=dict(size=15,color='#087e8b'),text=[_node_details[n]['title'] for n in _path_nodes],hovertemplate='%{text}<extra></extra>')
+                for i,n in enumerate(_path_nodes):
+                    _path_fig.add_annotation(x=0,y=len(_path_nodes)-i,text=fig_surrogate_tree.layout.annotations[n].text,showarrow=False,xshift=115,bgcolor='white',bordercolor='#94a3b8',borderpad=6,font=dict(size=12))
+                _path_fig.update_layout(height=max(450,115*len(_path_nodes)),template='plotly_white',xaxis=dict(visible=False,range=[-1,3]),yaxis=dict(visible=False,range=[.4,len(_path_nodes)+.6]),margin=dict(l=15,r=15,t=20,b=20),showlegend=False)
+                st.plotly_chart(_path_fig,use_container_width=True,key='native_patient_path')
+            else:
+                fig_surrogate_tree.update_xaxes(fixedrange=False)
+                fig_surrogate_tree.update_yaxes(fixedrange=False)
+                fig_surrogate_tree.update_layout(dragmode='pan')
+                st.plotly_chart(fig_surrogate_tree,use_container_width=True,key='native_full_tree',config={'scrollZoom':True,'displaylogo':False})
+            _node_options = list(_hyp_path) if _path_only else list(range(_tr.node_count))
+            _node = st.selectbox('Inspect decision node',_node_options,format_func=lambda n:f'Node {n} · '+_node_details[n]['title'],key='native_tree_node')
+            with st.expander('Decision node details',expanded=True):
+                _nd = _node_details[_node]
+                st.write(_nd['description'])
+                for _k,_v in _nd['rows']: st.markdown(f'**{_k}:** {_v}')
+                st.caption(_nd['note'])
+            st.caption('Switch between the active pathway and full surrogate tree. The full tree supports zoom and pan.')
 
     with st.container(key="anchor_spaced", border=True):
         st.markdown("### Anchors · XGBoost decision rule")
@@ -4781,16 +5307,6 @@ function ready(){if(!gd||!gd.on||!gd._fullLayout){setTimeout(ready,100);return;}
 
         @st.cache_data(show_spinner=False)
         def _actual_anchor(background, instance, model_signature, threshold, target_precision, _engine):
-            import sys
-            from importlib.metadata import version, PackageNotFoundError
-            print("ANCHORS DIAGNOSTIC V3", flush=True)
-            print(f"Python: {sys.version} | executable: {sys.executable}", flush=True)
-            print(f"NumPy runtime: {np.__version__} | path: {np.__file__}", flush=True)
-            for package in ("numpy", "alibi", "spacy", "thinc", "blis", "shap", "pandas", "scipy"):
-                try:
-                    print(f"{package}: {version(package)}", flush=True)
-                except PackageNotFoundError:
-                    print(f"{package}: not installed", flush=True)
             from alibi.explainers import AnchorTabular
             names = [FEATURE_DISPLAY_NAMES[f] for f in _engine.features]
             gender_index = _engine.features.index("gender_encoded")
@@ -4867,291 +5383,16 @@ function ready(){if(!gd||!gd.on||!gd._fullLayout){setTimeout(ready,100);return;}
             _ap.caption(f"Approximately {_precision * 100:.1f} out of 100 sampled instances {_condition_text} receive the same {_anchor_label} prediction from XGBoost.")
             _ac.caption(f"Approximately {_coverage:.1%} of instances under the explainer's reference distribution satisfy all rule conditions." if _rules else "Coverage of the unrestricted reference distribution; no rule conditions were returned.")
             st.caption("These estimates describe model behaviour, not clinical accuracy or causal evidence.")
+        except ImportError as exc:
+           import sys
+           st.error(f"Alibi import failed: {exc}")
+           st.code(sys.executable)
+           st.exception(exc)
         except Exception as exc:
-            import sys
-            from importlib.metadata import version, PackageNotFoundError
-            st.warning("Anchors is temporarily unavailable. No rule, precision or coverage has been generated. Other explanations remain available.")
-            if "numpy.dtype size changed" in str(exc):
-                st.caption("NumPy / Thinc binary incompatibility. Rebuild the deployment environment using compatible wheels.")
-            elif isinstance(exc, ImportError):
-                st.caption("An Anchors dependency could not be imported.")
-            print(f"ANCHORS DIAGNOSTIC V3 failure: {type(exc).__name__}: {exc}", flush=True)
-            with st.expander("Anchors environment diagnostics · V3", expanded=True):
-                st.text(f"Python: {sys.version}\nExecutable: {sys.executable}\nNumPy runtime: {np.__version__}\nNumPy path: {np.__file__}")
-                for package in ("numpy", "alibi", "spacy", "thinc", "blis", "shap", "pandas", "scipy"):
-                    try:
-                        st.text(f"{package}: {version(package)}")
-                    except PackageNotFoundError:
-                        st.text(f"{package}: not installed")
-                st.text(f"{type(exc).__name__}: {exc}")
-
-# INTERROGATION — measured evidence directly underneath the selected attribution.
-if st.session_state["xai_active_page"] == "Patient & Cohort Comparison":
-    _pc_domains = {k: v for k, v in DMO_DOMAINS.items() if k != "Demographics"}
-    _pc_dmos = [f for vals in _pc_domains.values() for f in vals]
-    _pc_units = {
-        "walkdur_all_sum_w": "s", "wbsteps_all_sum_w": "steps",
-        "wbouts_all_n_w": "bouts", "wbouts_10_n_w": "bouts", "wbouts_30_n_w": "bouts", "wbouts_60_n_w": "bouts",
-        "wbdur_all_p90_w": "s", "wbdur_all_var_w": "dataset units",
-        "ws_10_30_avg_w": "m/s", "ws_30_avg_w": "m/s", "ws_10_p90_w": "m/s", "ws_30_p90_w": "m/s",
-        "strlen_10_30_avg_w": "m", "strlen_30_avg_w": "m",
-        "cadence_all_avg_w": "steps/min", "cadence_30_avg_w": "steps/min", "cadence_30_p90_w": "steps/min",
-        "strdur_30_avg_w": "s", "ws_30_var_w": "dataset units",
-    }
-    _pc_short = {
-        "walkdur_all_sum_w":"Walk duration", "wbsteps_all_sum_w":"Bout steps",
-        "wbouts_all_n_w":"All bouts", "wbouts_10_n_w":"Bouts >10s",
-        "wbouts_30_n_w":"Bouts >30s", "wbouts_60_n_w":"Bouts >60s",
-        "wbdur_all_p90_w":"P90 bout dur.", "wbdur_all_var_w":"Bout dur. var.",
-        "ws_10_30_avg_w":"Speed 10–30s", "ws_30_avg_w":"Speed >30s",
-        "ws_10_p90_w":"P90 speed >10s", "ws_30_p90_w":"P90 speed >30s",
-        "strlen_10_30_avg_w":"Stride 10–30s", "strlen_30_avg_w":"Stride >30s",
-        "cadence_all_avg_w":"Cadence all", "cadence_30_avg_w":"Cadence >30s",
-        "cadence_30_p90_w":"P90 cadence", "strdur_30_avg_w":"Stride dur.",
-        "ws_30_var_w":"Speed var. >30s",
-    }
+           st.error(f"Anchors calculation failed: {exc}")
+           st.exception(exc)
 
 
-    # SHAP uses the existing model input snapshot; observed comparisons use baseline only.
-    @st.cache_data(show_spinner=False)
-    def _comparison_baselines(data):
-        ordered = data.assign(_visit=pd.to_numeric(data["timepoints"].str[1:], errors="coerce"))
-        baseline = ordered.sort_values(["Local Participant", "_visit"]).drop_duplicates("Local Participant").copy()
-        outcomes = data.groupby("Local Participant").apply(calc_progression)
-        baseline["Observed_Progression"] = baseline["Local Participant"].map(outcomes)
-        baseline = baseline.dropna(subset=["Observed_Progression", "EDSS score"])
-        baseline = baseline.rename(columns={"EDSS score":"Baseline_EDSS"})
-        for f in _pc_dmos + ["age", "gender_encoded"]:
-            baseline[f] = baseline["_observed_" + f]
-        baseline.loc[~baseline["_baseline_gender_observed"], "gender_encoded"] = np.nan
-        baseline["_pc_gender"] = baseline["gender"].astype(str).str.strip().str.casefold()
-        return baseline
-
-    _base = _comparison_baselines(df)
-    _selected = _base[_base["Local Participant"] == selected_pid]
-    _ref = _selected.iloc[0] if not _selected.empty else None
-    _outcome = "Unavailable" if _ref is None else ("Confirmed progression" if _ref["Observed_Progression"] == 1 else "No confirmed progression")
-    _local = np.asarray(predictor.compute_patient_shap(patient_records), dtype=float).reshape(-1)
-    _ix = [predictor.features.index(f) for f in _pc_dmos]
-    _top = _pc_dmos[int(np.argmax(np.abs(_local[_ix])))]
-    _age = _age_group_10y(age_val)
-    _gender = str(gender_val).strip()
-    st.markdown("### How does the AI reasoning compare?")
-    st.caption(f"**MS-{selected_pid}** · Age {age_val} · {html.escape(_gender)} · Baseline EDSS {float(_ref['Baseline_EDSS']) if _ref is not None else baseline_edss_val:.1f} · **{_outcome}**")
-    if st.session_state.get("cmp_patient") != selected_pid or any(k not in st.session_state for k in ("cmp_age", "cmp_gender", "cmp_domain")):
-        st.session_state.update({"cmp_patient":selected_pid, "cmp_age":_age if _age in subgroup_age_options else "All ages", "cmp_gender":_gender if _gender in subgroup_gender_options else "All genders", "cmp_domain":FEATURE_DOMAIN[_top]})
-    a,b,c = st.columns(3)
-    with a: pct_age_group = st.selectbox("Age group", subgroup_age_options, key="cmp_age", format_func=lambda x: "Overall cohort" if x == "All ages" else x)
-    with b: pct_gender = st.selectbox("Gender", subgroup_gender_options, key="cmp_gender")
-    with c: domain = st.selectbox("DMO domain", ["All domains"]+list(_pc_domains), key="cmp_domain")
-    axes = _pc_dmos if domain == "All domains" else _pc_domains[domain]
-    cohort = _filter_subgroup(patient_level_cohort, pct_age_group, pct_gender)
-    @st.dialog("Cohort demographics", width="large")
-    def _cmp_demo():
-        counts = patient_level_cohort.groupby(["Age Group","gender"])["Local Participant"].nunique().reset_index(name="Participants")
-        fig = px.bar(counts, x="Age Group", y="Participants", color="gender", color_discrete_sequence=["#287C8E", "#8064A2", "#64748B", "#B36A45"], barmode="group", category_orders={"Age Group":sorted(counts["Age Group"].unique(),key=_age_group_sort_key)})
-        fig.update_traces(texttemplate="%{y}", textposition="outside", cliponaxis=False, hovertemplate="Age group: %{x}<br>Participants: %{y}<extra>%{fullData.name}</extra>")
-        fig.update_layout(paper_bgcolor="white", plot_bgcolor="white", height=480, hovermode="closest", yaxis=dict(rangemode="tozero", gridcolor="#e2e8f0"))
-        st.plotly_chart(fig, use_container_width=True)
-        st.caption(f"Selected subgroup: {_subgroup_label(pct_age_group,pct_gender)} · {len(cohort)} participants; latest recorded visit.")
-    a,b = st.columns([4,1])
-    a.caption(f"Comparison cohort: {len(cohort)} patients · latest model snapshots")
-    if b.button("View demographics ↗",key="cmp_demo"): _cmp_demo()
-    if selected_pid not in cohort["Local Participant"].values: st.caption("Selected patient is outside the comparison subgroup.")
-    if cohort.empty: st.caption("No patients in this subgroup.")
-    else:
-        # Cache all cohort SHAP once per model/data; subset by participant ID.
-        @st.cache_data(show_spinner=False)
-        def _cmp_shap(data, model_signature, _engine):
-            values,_ = _engine.compute_cohort_shap(data)
-            return pd.DataFrame(np.abs(values),index=data["Local Participant"],columns=_engine.features)
-        signature = predictor.model.get_booster().save_raw().hex()
-        means = _cmp_shap(patient_level_cohort,signature,predictor).loc[cohort["Local Participant"],_pc_dmos].mean()
-        local = pd.Series(_local[_ix],index=_pc_dmos)
-        pr = local.abs().rank(method="min",ascending=False).astype(int)
-        cr = means.rank(method="min",ascending=False).astype(int)
-        ordered = sorted(axes,key=lambda f: -abs(local[f]))
-        if domain == "All domains" and not st.checkbox("Inspect all 19 ranks",key="cmp_all_ranks"): ordered=ordered[:7]
-        fig=go.Figure()
-        for f in ordered:
-            fig.add_trace(go.Scatter(x=[pr[f],cr[f]],y=[FEATURE_DISPLAY_NAMES[f]]*2,mode="lines",line=dict(color="#cbd5e1",width=2),hoverinfo="skip",showlegend=False))
-        tips=[]
-        for f in ordered:
-            raw=patient_records.iloc[-1]["_observed_"+f]
-            measurement=f"{raw:.4g} {_pc_units[f]}" if pd.notna(raw) else "Missing (model input imputed)"
-            direction="Raises progression model output" if local[f]>0 else "Lowers progression model output" if local[f]<0 else "No contribution"
-            tips.append(f"<b>{FEATURE_DISPLAY_NAMES[f]}</b><br>Measurement: {measurement}<br>Patient SHAP: {local[f]:+.4g} · rank {pr[f]}<br>Cohort mean |SHAP|: {means[f]:.4g} · rank {cr[f]}<br>Rank difference (patient − cohort): {pr[f]-cr[f]:+d}<br>{direction}")
-        for name,ranks,color,symbol in [("Cohort",cr,"#64748b","circle"),("Selected patient",pr,"#087E8B","diamond")]:
-            fig.add_trace(go.Scatter(x=[ranks[f] for f in ordered],y=[FEATURE_DISPLAY_NAMES[f] for f in ordered],mode="markers",name=name,marker=dict(color=color,symbol=symbol,size=[14 if f==ordered[0] else 10 for f in ordered]),text=tips,hovertemplate="%{text}<extra></extra>"))
-        for f in ordered:
-            fig.add_annotation(x=int(pr[f]), y=FEATURE_DISPLAY_NAMES[f], text=f"Patient rank {pr[f]}", showarrow=False, yshift=17, font=dict(size=12,color="#087E8B"))
-            fig.add_annotation(x=int(cr[f]), y=FEATURE_DISPLAY_NAMES[f], text=f"Cohort rank {cr[f]}", showarrow=False, yshift=-17, font=dict(size=11,color="#64748b"))
-        fig.update_layout(height=max(260,68*len(ordered)+110),margin=dict(l=10,r=20,t=25,b=45),paper_bgcolor="white",plot_bgcolor="white",legend=dict(orientation="h",y=1.15),xaxis=dict(title="Rank across 19 DMOs · 1 = greatest influence",range=[-0.5,20.5],tickmode="linear",tick0=1,dtick=2,gridcolor="#e2e8f0"),yaxis=dict(autorange="reversed",automargin=True))
-        st.plotly_chart(fig,use_container_width=True,key="cmp_rank",config={"displaylogo":False,"staticPlot":False,"displayModeBar":False})
-
-        f=ordered[0]; st.caption(f"{FEATURE_DISPLAY_NAMES[f]} is the most influential displayed DMO for this patient (rank {pr[f]}); cohort rank {cr[f]} across all 19 DMOs.")
-        if len(cohort)<10: st.caption("Small cohort: rankings may be unstable.")
-    st.divider()
-    st.markdown("### Mobility profile comparison")
-    a,b=st.columns([4,1])
-    a.markdown("**Selected non-progressor** · matched confirmed progressors")
-    with b.popover("Matching settings"):
-        n=st.slider("Number of progressors",1,10,5,key="cmp_n")
-        strategy=st.radio("Matching strategy",["Clinical matching + DMO similarity","DMO similarity only"],key="cmp_strategy")
-        st.caption("Standardised Euclidean distance · all 19 DMOs")
-        age_tol=st.number_input("Age tolerance (± years)",0,30,5,key="cmp_age_tol")
-        edss_tol=st.number_input("EDSS tolerance (±)",0.,5.,.5,.5,key="cmp_edss_tol")
-    if _ref is None or _ref["Observed_Progression"] != 0:
-        st.caption("Observed matching is available only for eligible non-progressors.")
-    else:
-        candidates=_base[_base["Observed_Progression"]==1].copy()
-        if pct_age_group!="All ages": candidates=candidates[candidates.age.apply(_age_group_10y)==pct_age_group]
-        if pct_gender!="All genders": candidates=candidates[candidates._pc_gender==pct_gender.casefold()]
-        if strategy=="Clinical matching + DMO similarity":
-            candidates=candidates[(candidates._pc_gender==_ref._pc_gender)&((candidates.age-_ref.age).abs()<=age_tol)&((candidates.Baseline_EDSS-_ref.Baseline_EDSS).abs()<=edss_tol)]
-        before=len(candidates)
-        candidates=candidates.dropna(subset=_pc_dmos+['age','gender_encoded'])
-        candidates=candidates[np.isfinite(candidates[_pc_dmos+['age','gender_encoded']]).all(axis=1)]
-        if before!=len(candidates): st.caption(f"{before-len(candidates)} candidate records excluded for missing or non-finite baseline inputs; no imputation used for observed matching.")
-        if not np.isfinite(_ref[_pc_dmos+['age','gender_encoded']].astype(float)).all():
-            st.caption("Selected patient has incomplete observed baseline inputs; matching unavailable without imputation.")
-        elif candidates.empty: st.caption("No eligible progressors meet the current criteria. Criteria were not relaxed.")
-        else:
-            train=np.asarray(predictor.X_scaled_bg)[:,_ix]; mu=train.mean(axis=0); sd=train.std(axis=0); sd=np.where(sd>1e-12,sd,1.)
-            def zscore(rows): return (predictor.scaler.transform(rows[predictor.features])[:,_ix]-mu)/sd
-            z=zscore(pd.concat([_selected,candidates],ignore_index=True)); delta=z[1:]-z[0]
-            dist=np.sqrt(np.sum(delta**2,axis=1))
-            peers=candidates.assign(DMO_Distance=dist).sort_values(["DMO_Distance","Local Participant"]).head(n)
-            rows=pd.concat([_selected,peers],ignore_index=True); zz=zscore(rows)[:,[_pc_dmos.index(f) for f in axes]]
-            _match1, _match2, _match3 = st.columns(3)
-            _match1.metric("Matched progressors", len(peers))
-            _match2.metric("Eligible progressors", len(candidates))
-            _match3.metric("Selected baseline EDSS", f"{_ref.Baseline_EDSS:g}")
-            if len(peers)<n: st.caption("Fewer eligible patients than requested; criteria unchanged.")
-            if (pct_age_group!="All ages" and _age_group_10y(_ref.age)!=pct_age_group) or (pct_gender!="All genders" and _ref._pc_gender!=pct_gender.casefold()): st.caption("Selected baseline is outside the demographic filter.")
-            @st.dialog("Observed mobility heatmap",width="large")
-            def _cmp_heat():
-                st.markdown("#### Observed baseline mobility measurements")
-                st.caption("Compare the selected patient with matched patients who subsequently had confirmed EDSS progression. Each cell shows the recorded value and, for peers, the signed difference from the selected patient.")
-                labels=[f"MS-{r['Local Participant']} · EDSS {r.Baseline_EDSS:g}<br>{'Selected · No confirmed progression' if i==0 else 'Confirmed progression'}" for i,r in rows.iterrows()]
-                # Colour represents standardised difference from selected baseline, not clinical severity.
-                differences=zz-zz[0:1,:]
-                lim=max(1.,float(np.abs(differences).max()))
-                columns=[f"{FEATURE_DISPLAY_NAMES[f]}<br>({_pc_units[f]})" for f in axes]
-                texts=[[f"{FEATURE_DISPLAY_NAMES[f]}<br>Observed: {r[f]:.4g} {_pc_units[f]}<br>Selected baseline: {_ref[f]:.4g} {_pc_units[f]}<br>Difference: {r[f]-_ref[f]:+.4g} {_pc_units[f]}<br>Visit: {r.timepoints}<br>Age: {r.age:g} years<br>Baseline EDSS: {r.Baseline_EDSS:g}" for f in axes] for _,r in rows.iterrows()]
-                # Split wide domains into readable panels rather than compressing labels.
-                for start in range(0,len(axes),6):
-                    stop=min(start+6,len(axes))
-                    fig=go.Figure(go.Heatmap(z=differences[:,start:stop],x=columns[start:stop],y=labels,customdata=[t[start:stop] for t in texts],colorscale=[[0,"#2166AC"],[.5,"#F7F7F7"],[1,"#B35806"]],zmin=-lim,zmax=lim,xgap=3,ygap=3,colorbar=dict(title="Difference<br>(reference SD)",tickvals=[-lim,0,lim],ticktext=[f"−{lim:.1f} · Lower","Same",f"+{lim:.1f} · Higher"],thickness=16),hovertemplate="%{y}<br>%{customdata}<br>Standardised difference: %{z:+.2f}<extra></extra>"))
-                    for i,label in enumerate(labels):
-                        for j in range(start,stop):
-                            f=axes[j]; value=rows.iloc[i][f]; change=value-_ref[f]
-                            annotation=f"<b>{value:.3g}</b><br>"+("Reference" if i==0 else f"Δ {change:+.3g}")
-                            fig.add_annotation(x=columns[j],y=label,text=annotation,showarrow=False,font=dict(size=12,color="#ffffff" if abs(differences[i,j])>lim*.65 else "#172b42"))
-                    fig.update_layout(height=max(340,66*len(rows)+125),margin=dict(l=10,r=110,t=75,b=20),paper_bgcolor="white",plot_bgcolor="white",xaxis=dict(side="top",tickangle=0,automargin=True,tickfont=dict(size=11)),yaxis=dict(autorange="reversed",automargin=True,tickfont=dict(size=12)))
-                    fig.add_shape(type="rect",xref="paper",yref="y",x0=0,x1=1,y0=-.48,y1=.48,line=dict(color="#087E8B",width=3))
-                    st.plotly_chart(fig,use_container_width=True,key=f"cmp_heat_chart_{start}",config={"displaylogo":False})
-                st.caption("Blue = lower measurement than selected patient; orange = higher; white = equal. Δ is the difference in original units. Colour intensity uses the existing model-reference standard deviation, not a clinical threshold.")
-                peer_mean=differences[1:].mean(axis=0)
-                j=int(np.argmax(np.abs(peer_mean))); f=axes[j]
-                median=float(peers[f].median()); selected=float(_ref[f])
-                st.markdown(f"**Largest average standardised difference:** {FEATURE_DISPLAY_NAMES[f]} — selected patient {selected:.3g} {_pc_units[f]}; matched progressor median {median:.3g} {_pc_units[f]} (median difference {median-selected:+.3g}).")
-                st.caption("These are observational baseline comparisons, not causal effects or evidence of future progression for the selected patient.")
-            if st.button("View mobility heatmap ↗",key="cmp_heat"): _cmp_heat()
-            st.markdown("#### Interactive parallel coordinates")
-            # Independent raw-unit axes, like a classical parallel coordinates plot.
-            # Scatter traces preserve point hover and clickable patient legends.
-            fig=go.Figure()
-            raw=rows[axes].to_numpy(dtype=float).copy()
-            raw[0] = patient_records[axes].iloc[-1].to_numpy(dtype=float)
-            _model_visit = str(patient_records.iloc[-1]["timepoints"])
-            _model_z = (predictor.scaler.transform(patient_records[predictor.features].iloc[[-1]])[:,_ix]-mu)/sd
-            _model_z = _model_z[0, [_pc_dmos.index(f) for f in axes]]
-            ranges=[]
-            for j,f in enumerate(axes):
-                source = pd.to_numeric(_base[f], errors="coerce").to_numpy(dtype=float)
-                source=source[np.isfinite(source)]
-                lo=min(float(source.min()),float(raw[:,j].min())); hi=max(float(source.max()),float(raw[:,j].max()))
-                pad=(hi-lo)*.06 if hi>lo else max(abs(lo)*.05,.01)
-                ranges.append((lo-pad,hi+pad))
-            lows=np.array([r[0] for r in ranges]); highs=np.array([r[1] for r in ranges]); scaled=(raw-lows)/(highs-lows)
-            # Each vertical ruler has its own original measurement scale.
-            for j,f in enumerate(axes):
-                fig.add_shape(type="line",x0=j,x1=j,y0=0,y1=1,line=dict(color="#334155",width=1.5),layer="below")
-                for t in np.linspace(0,1,5):
-                    value=lows[j]+t*(highs[j]-lows[j])
-                    fig.add_shape(type="line",x0=j-.035,x1=j,y0=t,y1=t,line=dict(color="#334155",width=1))
-                    fig.add_annotation(x=j,y=t,text=f"{value:.3g}",showarrow=False,xanchor="right",xshift=-7,font=dict(size=10,color="#334155"),bgcolor="rgba(255,255,255,.82)")
-            palette=["#B54747","#C65D5D","#963D49","#D17A70","#A64D5D","#B85B39","#88404A","#C77B86","#A45B50","#D28C82"]
-            for i in list(range(1,len(rows)))+[0]:
-                r=rows.iloc[i]; edss=r.Baseline_EDSS
-                color="#087E8B" if i==0 else palette[(i-1)%len(palette)]
-                outcome="Selected non-progressor" if i==0 else "Confirmed progressor"
-                tips=[]
-                for j,f in enumerate(axes):
-                    if i==0:
-                        source_label = "Model input (imputed)" if pd.isna(patient_records.iloc[-1]["_observed_"+f]) else "Latest recorded model input"
-                        tips.append(f"<b>MS-{r['Local Participant']:g}</b><br>{outcome}<br>Baseline EDSS: {edss:g}<br>Model visit: {_model_visit}<br>{FEATURE_DISPLAY_NAMES[f]}<br>{source_label}: {raw[i,j]:.4g} {_pc_units[f]}<br>Reference z-score: {_model_z[j]:+.2f}")
-                    else:
-                        tips.append(f"<b>MS-{r['Local Participant']:g}</b><br>{outcome}<br>Baseline EDSS: {edss:g} · {r.timepoints}<br>{FEATURE_DISPLAY_NAMES[f]}<br>Observed baseline: {raw[i,j]:.4g} {_pc_units[f]}<br>Difference from selected model input: {raw[i,j]-raw[0,j]:+.4g} {_pc_units[f]}<br>Reference z-score: {zz[i,j]:+.2f}")
-                fig.add_trace(go.Scatter(x=list(range(len(axes))),y=scaled[i],mode="lines+markers",name=f"MS-{r['Local Participant']:g} · EDSS {edss:g}"+(" · model visit (draggable)" if i==0 else ""),line=dict(color=color,width=4 if i==0 else 2,dash="solid" if i==0 else ["solid","dash","dot","dashdot"][ (i-1)%4 ]),opacity=1 if i==0 else .78,marker=dict(color=color,size=12 if i==0 else 6),text=tips,hovertemplate="%{text}<extra></extra>"))
-            fig.update_layout(height=620,paper_bgcolor="white",plot_bgcolor="white",margin=dict(l=65,r=35,t=45,b=155),xaxis=dict(tickmode="array",tickvals=list(range(len(axes))),ticktext=[_pc_short[f]+"<br>("+_pc_units[f]+")" for f in axes],tickangle=-45 if len(axes)>7 else 0,range=[-.55,max(.55,len(axes)-.45)],showgrid=False,zeroline=False,automargin=True),yaxis=dict(range=[-.04,1.04],visible=False),hovermode="closest",hoverdistance=35,dragmode="zoom",hoverlabel=dict(bgcolor="white",font=dict(color="#17324d",size=12)),legend=dict(orientation="h",y=-.23,font=dict(size=11),itemclick="toggle",itemdoubleclick="toggleothers"))
-            # Evaluate actual model predictions at every observed candidate value.
-            # Single-feature interrogation: other model inputs remain fixed.
-            base_input = patient_records[predictor.features].iloc[[-1]].astype(float).copy()
-            base_prob = float(prog_risk)
-            grids = []
-            for j, f in enumerate(axes):
-                vals = pd.to_numeric(_base[f], errors="coerce").to_numpy(dtype=float)
-                vals = np.unique(np.r_[vals[np.isfinite(vals)], raw[0,j]])
-                inputs = pd.concat([base_input]*len(vals), ignore_index=True)
-                inputs[f] = vals
-                probs = predictor.model.predict_proba(predictor.scaler.transform(inputs[predictor.features]))[:,1]
-                grids.append(dict(name=FEATURE_DISPLAY_NAMES[f], unit=_pc_units[f], values=vals.tolist(), probabilities=probs.astype(float).tolist(), original=float(raw[0,j]), median=float(peers[f].median()), low=float(lows[j]), high=float(highs[j])))
-            fig.update_layout(width=None if len(axes)<=7 else max(1100,125*len(axes)),autosize=len(axes)<=7,dragmode=False)
-            import plotly.io as _pc_pio
-            payload = json.dumps(dict(patient=f"MS-{_ref['Local Participant']:g}", grids=grids, original=scaled[0].tolist(), probability=base_prob, threshold=float(predictor.best_threshold), trace=len(fig.data)-1, tips=list(fig.data[-1].text)), allow_nan=False).replace("<", "\\u003c")
-            plot = _pc_pio.to_html(fig,full_html=False,include_plotlyjs=True,div_id="ms-scenario-pcp",config={"displaylogo":False,"responsive":len(axes)<=7,"scrollZoom":False})
-            script = r"""
-<div style="font:14px Arial;color:#17324d;padding:10px;border:1px solid #dbe4ed;border-radius:8px;background:#f8fafc">
-<div style="font-size:15px;font-weight:750">How would this patient’s model prediction change?</div>
-<button id="pc-reset" style="background:#17324d;color:white;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;margin-top:6px">Restore original measurements</button><div id="pc-result" style="margin-top:8px" aria-live="polite"></div>
-<div style="margin-top:8px;color:#475569;font-size:12px">Drag a teal marker. Other model inputs stay unchanged.</div></div>
-<script>
-(function(){
-const d=__PAYLOAD__, gd=document.getElementById('ms-scenario-pcp'), out=document.getElementById('pc-result');
-let active=-1, pending=false, last=null;
-const pct=p=>(100*p).toFixed(1)+'%';
-const signed=v=>(v>=0?'+':'')+v.toFixed(2);
-const cls=p=>p>=d.threshold?'Progression':'No progression';
-function render(j,k){
- const g=d.grids[j], v=g.values[k], p=g.probabilities[k], y=d.original.slice();
- y[j]=(v-g.low)/(g.high-g.low);
- const tips=d.grids.map((a,i)=>i===j?'Hypothetical '+a.name+': '+v.toPrecision(5)+' '+a.unit+' | model output '+pct(p):'Unchanged model input: '+a.original.toPrecision(5)+' '+a.unit);
- Plotly.restyle(gd,{y:[y],text:[tips]},[d.trace]);
- out.replaceChildren();
- const heading=document.createElement('div');heading.style.cssText='font-size:16px;font-weight:650;line-height:1.55;margin-bottom:10px';
- const direction=v>g.original?'increased':v<g.original?'decreased':'remained unchanged';
- const change=p-d.probability;
- const measurement=v===g.original?`${g.name} remains at ${Number(v.toPrecision(5))} ${g.unit}`:`${g.name} is ${direction} from ${Number(g.original.toPrecision(5))} to ${Number(v.toPrecision(5))} ${g.unit}`;
- heading.textContent=`For patient ${d.patient}, if ${measurement}, while all other model inputs remain unchanged, XGBoost's estimated progression probability ${Math.abs(change)<1e-9?'remains at '+pct(p):(change>0?'increases':'decreases')+' from '+pct(d.probability)+' to '+pct(p)+' ('+Math.abs(100*change).toFixed(2)+' percentage points)'}. The model classification ${cls(p)===cls(d.probability)?'remains '+cls(p):'changes from '+cls(d.probability)+' to '+cls(p)}.`;
- out.appendChild(heading); cards(p);
-}
-function cards(p){const row=document.createElement('div');row.style.cssText='display:flex;gap:12px;flex-wrap:wrap'; const delta=p-d.probability; const entries=[['Initial progression probability',pct(d.probability),'#B54747','#fef2f2']]; if(p!==null){entries.push(['Updated progression probability',pct(p),'#B54747','#fef2f2'],['Change (percentage points)',signed(100*delta),delta>0?'#B54747':delta<0?'#087E8B':'#64748B',delta>0?'#fef2f2':delta<0?'#EAF6F5':'#f1f5f9']);} entries.forEach(([label,value,color,bg])=>{const card=document.createElement('div');card.style.cssText=`flex:1;min-width:150px;padding:12px;border-radius:8px;background:${bg};border-left:4px solid ${color}`;const l=document.createElement('div');l.style.cssText='font-size:14px;font-weight:700;color:#17324d';l.textContent=label;const v=document.createElement('div');v.style.cssText=`font-size:30px;font-weight:800;color:${color}`;v.textContent=value;card.append(l,v);row.appendChild(card);});out.appendChild(row);}
-function reset(){last=null;active=-1;Plotly.restyle(gd,{y:[d.original],text:[d.tips]},[d.trace]);out.replaceChildren();const story=document.createElement("p");story.style.cssText="line-height:1.55;margin:8px 0 12px";story.textContent=`For patient ${d.patient}, the original model inputs give an XGBoost progression probability of ${pct(d.probability)}, classified as ${cls(d.probability)}. Drag a teal marker to explore how changing one measurement affects the model prediction.`;out.appendChild(story);cards(null);}
-function pos(e){const l=gd._fullLayout,r=gd.getBoundingClientRect();return {x:e.clientX-r.left-l.xaxis._offset,y:e.clientY-r.top-l.yaxis._offset};}
-function ready(){if(!gd||!gd._fullLayout||!gd._fullLayout.yaxis){setTimeout(ready,100);return;} reset(); document.getElementById("pc-reset").addEventListener("click",reset);
- gd.addEventListener('pointerdown',e=>{const p=pos(e),l=gd._fullLayout;let best=16;active=-1;Array.from(gd.data[d.trace].y).forEach((v,i)=>{const dist=Math.hypot(l.xaxis.l2p(i)-p.x,l.yaxis.l2p(v)-p.y);if(dist<best){best=dist;active=i;}});if(active<0)return;e.preventDefault();e.stopImmediatePropagation();gd.setPointerCapture(e.pointerId);},true);
- gd.addEventListener('pointermove',e=>{if(active<0)return;e.preventDefault();e.stopImmediatePropagation();last={j:active,y:pos(e).y};if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!last)return;const {j,y}=last;const g=d.grids[j], v=g.low+gd._fullLayout.yaxis.p2l(y)*(g.high-g.low);let k=0;for(let i=1;i<g.values.length;i++)if(Math.abs(g.values[i]-v)<Math.abs(g.values[k]-v))k=i;render(j,k);});},true);
- const stop=()=>{active=-1;};gd.addEventListener('pointerup',stop,true);gd.addEventListener('pointercancel',stop,true);gd.addEventListener('lostpointercapture',stop,true);
-}ready();})();
-</script>""".replace("__PAYLOAD__",payload)
-            components.html('<div style="width:100%;overflow-x:auto">'+plot+'</div>'+script,height=980,scrolling=True)
-            st.caption("Teal: selected latest model inputs (possibly imputed). Red tones: observed peer baselines. Scenario scores are not validated future risks or causal effects.")
-
-
-
-# Large, near-full-screen dialogs for cohort demographic and mobility heatmap views.
 st.markdown("""<style>
 [data-testid="stDialog"] [role="dialog"] {width:min(96vw,1800px)!important;max-width:96vw!important;max-height:94vh!important;}
 [data-testid="stDialog"] [data-testid="stPlotlyChart"] {width:100%!important;}
@@ -5237,3 +5478,4 @@ st.markdown("""<style>
 .st-key-anchor_spaced [data-testid="stMetricLabel"] p {white-space:normal!important;line-height:1.4!important;}
 .st-key-anchor_spaced [data-testid="stSelectSlider"] {padding:8px 0 14px;}
 </style>""", unsafe_allow_html=True)
+
